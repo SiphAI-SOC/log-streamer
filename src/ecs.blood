@@ -370,15 +370,19 @@ pub fn collect_related(doc: std.json.Value) -> std.json.Value {
     add_str_or_list_from_path(doc, "destination.ip", mut ips)
     add_str_or_list_from_path(doc, "client.ip", mut ips)
     add_str_or_list_from_path(doc, "server.ip", mut ips)
+    add_str_or_list_from_path(doc, "winlog.event_data.IpAddress", mut ips)
 
     add_str_or_list_from_path(doc, "user.name", mut users)
     add_str_or_list_from_path(doc, "user.target.name", mut users)
     add_str_or_list_from_path(doc, "process.user.name", mut users)
+    add_str_or_list_from_path(doc, "winlog.event_data.TargetUserName", mut users)
 
     add_str_or_list_from_path(doc, "host.name", mut hosts)
     add_str_or_list_from_path(doc, "host.hostname", mut hosts)
     add_str_or_list_from_path(doc, "source.domain", mut hosts)
     add_str_or_list_from_path(doc, "destination.domain", mut hosts)
+    add_str_or_list_from_path(doc, "url.domain", mut hosts)
+    add_str_or_list_from_path(doc, "dns.question.name", mut hosts)
 
     add_dict_str_values_from_path(doc, "process.hash", mut hashes)
     add_dict_str_values_from_path(doc, "process.parent.hash", mut hashes)
