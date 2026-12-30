@@ -1,22 +1,24 @@
 namespace siphai_log_streamer
 
-fn build_mitre_threat(
+struct MitreThreat {
     tactic_id: str,
     tactic_name: str,
     tactic_ref: str,
     tech_id: str,
     tech_name: str,
     tech_ref: str,
-) -> std.json.Value {
+}
+
+fn build_mitre_threat(m: MitreThreat) -> std.json.Value {
     let tactic = obj()
-    tactic.str_field("id", tactic_id)
-    tactic.str_field("name", tactic_name)
-    tactic.str_field("reference", tactic_ref)
+    tactic.str_field("id", m.tactic_id)
+    tactic.str_field("name", m.tactic_name)
+    tactic.str_field("reference", m.tactic_ref)
 
     let tech = obj()
-    tech.str_field("id", tech_id)
-    tech.str_field("name", tech_name)
-    tech.str_field("reference", tech_ref)
+    tech.str_field("id", m.tech_id)
+    tech.str_field("name", m.tech_name)
+    tech.str_field("reference", m.tech_ref)
 
     let techs: Vec<std.json.Value> = []
     techs.push(tech.build())
@@ -50,14 +52,14 @@ pub fn detection_rules() -> Vec<std.json.Value> {
     r1.str_field("from", "now-6m")
     r1.val_field(
         "threat",
-        build_mitre_threat(
-            "TA0006",
-            "Credential Access",
-            "https://attack.mitre.org/tactics/TA0006/",
-            "T1110",
-            "Brute Force",
-            "https://attack.mitre.org/techniques/T1110/",
-        ),
+        build_mitre_threat(MitreThreat {
+            tactic_id: "TA0006",
+            tactic_name: "Credential Access",
+            tactic_ref: "https://attack.mitre.org/tactics/TA0006/",
+            tech_id: "T1110",
+            tech_name: "Brute Force",
+            tech_ref: "https://attack.mitre.org/techniques/T1110/",
+        }),
     )
     rules.push(r1.build())
 
@@ -76,14 +78,14 @@ pub fn detection_rules() -> Vec<std.json.Value> {
     r2.str_field("from", "now-6m")
     r2.val_field(
         "threat",
-        build_mitre_threat(
-            "TA0002",
-            "Execution",
-            "https://attack.mitre.org/tactics/TA0002/",
-            "T1059",
-            "Command and Scripting Interpreter",
-            "https://attack.mitre.org/techniques/T1059/",
-        ),
+        build_mitre_threat(MitreThreat {
+            tactic_id: "TA0002",
+            tactic_name: "Execution",
+            tactic_ref: "https://attack.mitre.org/tactics/TA0002/",
+            tech_id: "T1059",
+            tech_name: "Command and Scripting Interpreter",
+            tech_ref: "https://attack.mitre.org/techniques/T1059/",
+        }),
     )
     rules.push(r2.build())
 
@@ -102,14 +104,14 @@ pub fn detection_rules() -> Vec<std.json.Value> {
     r3.str_field("from", "now-6m")
     r3.val_field(
         "threat",
-        build_mitre_threat(
-            "TA0011",
-            "Command and Control",
-            "https://attack.mitre.org/tactics/TA0011/",
-            "T1071",
-            "Application Layer Protocol",
-            "https://attack.mitre.org/techniques/T1071/",
-        ),
+        build_mitre_threat(MitreThreat {
+            tactic_id: "TA0011",
+            tactic_name: "Command and Control",
+            tactic_ref: "https://attack.mitre.org/tactics/TA0011/",
+            tech_id: "T1071",
+            tech_name: "Application Layer Protocol",
+            tech_ref: "https://attack.mitre.org/techniques/T1071/",
+        }),
     )
     rules.push(r3.build())
 
@@ -127,7 +129,7 @@ fn with_kibana_headers(move req: http.ClientRequest, cfg: AppConfig) -> http.Cli
         .Some(val) => {
             let headers = r2.headers
             headers.set("Authorization", val) catch {
-                http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => ()
+                http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail ClientOpError { message: "invalid Authorization header" }
             }
             r2.headers = headers
             r2

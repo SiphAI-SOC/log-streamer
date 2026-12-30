@@ -145,7 +145,7 @@ pub fn linux_hosts() -> Vec<HostProfile> {
     [web_prod_01(), app_prod_02(), db_prod_01(), bastion_01()]
 }
 
-pub fn windows_hosts() -> Vec<HostProfile> {
+fn windows_hosts() -> Vec<HostProfile> {
     [workstation_07(), workstation_14()]
 }
 

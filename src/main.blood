@@ -4,12 +4,147 @@ pub fn version() -> str {
     "0.1.0"
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        std.sys.Stdio.write_out("siphai-log-streamer ${version()}\n") catch {
-            std.sys.IoError { .. } => return 1
+fn println_out(s: str) needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_out("${s}\n")).is_err() {
+        std.sys.Stdio.eprintln("error: failed to write stdout")
+    }
+}
+
+fn build_seed_batch(base_ts: std.time.Timestamp) -> Vec<StreamEvent> {
+    let items: Vec<StreamEvent> = []
+    let ssh = gen_ssh_bruteforce(12, .None, base_ts)
+    for i in 0..ssh.len() {
+        items.push(ssh[i].clone())
+    }
+    let ps = gen_powershell(.None, base_ts)
+    for i in 0..ps.len() {
+        items.push(ps[i].clone())
+    }
+    let c2 = gen_c2_beacon(6, .None, base_ts)
+    for i in 0..c2.len() {
+        items.push(c2[i].clone())
+    }
+    let base = gen_baseline(20, .None, base_ts)
+    for i in 0..base.len() {
+        items.push(base[i].clone())
+    }
+    items
+}
+
+fn build_stream_batch(base_ts: std.time.Timestamp) -> Vec<StreamEvent> {
+    let items: Vec<StreamEvent> = []
+    let base = gen_baseline(5, .None, base_ts)
+    for i in 0..base.len() {
+        items.push(base[i].clone())
+    }
+    let c2 = gen_c2_beacon(2, .None, base_ts)
+    for i in 0..c2.len() {
+        items.push(c2[i].clone())
+    }
+    items
+}
+
+fn run_command(cmd: Command) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match cmd {
+        .Help => {
+            std.sys.Stdio.write_out(usage_text()) catch {
+                std.sys.IoError { .. } => return 1
+            }
+            0
         }
-        0
+        .Version => {
+            println_out("siphai-log-streamer ${version()}")
+            0
+        }
+        .Seed => {
+            let cfg = load_config()
+            let items = build_seed_batch(now_utc())
+            let res = bulk_ingest(cfg, items.view_of()) catch {
+                ValidationError { message } => {
+                    std.sys.Stdio.eprintln("error: ${message}")
+                    return 1
+                }
+                ClientOpError { message } => {
+                    std.sys.Stdio.eprintln("error: ${message}")
+                    return 1
+                }
+            }
+            println_out("seeded ${res.ingested} docs")
+            0
+        }
+        .Stream { interval_secs, count } => {
+            let cfg = load_config()
+            let sleep_ms = (interval_secs * 1000.0).to_i64()
+            let i: u64 = 0
+            loop {
+                if count > 0 && i >= count {
+                    return 0
+                }
+                let items = build_stream_batch(now_utc())
+                let res = bulk_ingest(cfg, items.view_of()) catch {
+                    ValidationError { message } => {
+                        std.sys.Stdio.eprintln("error: ${message}")
+                        return 1
+                    }
+                    ClientOpError { message } => {
+                        std.sys.Stdio.eprintln("error: ${message}")
+                        return 1
+                    }
+                }
+                i += 1
+                println_out("batch ${i}: ${res.ingested} docs")
+                if count == 0 || i < count {
+                    std.time.sleep(std.time.millis(sleep_ms))
+                }
+            }
+        }
+        .SetupRules { install_prebuilt: want_prebuilt } => {
+            let cfg = load_config()
+            let msgs = provision_rules(cfg) catch {
+                ClientOpError { message } => {
+                    std.sys.Stdio.eprintln("error: ${message}")
+                    return 1
+                }
+            }
+            for i in 0..msgs.len() {
+                println_out(msgs[i])
+            }
+            if want_prebuilt {
+                let msg = install_prebuilt(cfg) catch {
+                    ClientOpError { message } => {
+                        std.sys.Stdio.eprintln("error: ${message}")
+                        return 1
+                    }
+                }
+                println_out(msg)
+            }
+            0
+        }
+        .Verify { timeout_secs } => {
+            let cfg = load_config()
+            let found = poll_alerts(cfg, timeout_secs)
+            if found {
+                println_out("alert found")
+                0
+            } else {
+                println_out("no alert within timeout")
+                1
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { tls.Unaudited, http.Client.Host } {
+        let args = std.os.args()
+        let cmd = parse_args(args.view_of()) catch {
+            CliError { message } => {
+                std.sys.Stdio.eprintln("error: ${message}")
+                std.sys.Stdio.eprintln("Run 'siphai-log-streamer --help' for usage.")
+                return 2
+            }
+        }
+        run_command(cmd)
     }
 }
 

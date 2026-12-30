@@ -127,7 +127,7 @@ pub fn parse_data_stream(stream: str) -> DataStream fails { std.Malformed } {
 }
 
 /// Formats a parsed `DataStream` back into `<type>-<dataset>-<namespace>`.
-pub fn format_data_stream(ds: DataStream) -> str {
+fn format_data_stream(ds: DataStream) -> str {
     "${ds.stream_type}-${ds.dataset}-${ds.stream_ns}"
 }
 

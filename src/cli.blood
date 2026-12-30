@@ -1,0 +1,169 @@
+namespace siphai_log_streamer
+
+/// Parsed CLI command and options matching `cli.py`.
+@derive(std.Eq, std.Show, Copy)
+pub enum Command {
+    Seed,
+    Stream {
+        interval_secs: f64,
+        count: u64,
+    },
+    SetupRules {
+        install_prebuilt: bool,
+    },
+    Verify {
+        timeout_secs: u64,
+    },
+    Help,
+    Version,
+}
+
+/// Error returned when CLI arguments cannot be parsed.
+@derive(std.Eq, std.Show)
+pub struct CliError {
+    pub message: str,
+}
+
+/// Help / usage banner for `siphai-log-streamer`.
+pub fn usage_text() -> str {
+    let s = "siphai-log-streamer — Synthetic ECS 9.6.0 data stream & detection rule seeder\n"
+    s.push("\n")
+    s.push("USAGE:\n")
+    s.push("  siphai-log-streamer <COMMAND> [OPTIONS]\n")
+    s.push("  siphai-log-streamer --mode <seed|stream>\n")
+    s.push("\n")
+    s.push("COMMANDS:\n")
+    s.push("  seed                                One-shot scenario injection\n")
+    s.push("  stream [--interval F] [--count N]   Continuous live log stream simulation\n")
+    s.push("                                      (defaults: --interval 5.0, --count 0 = infinite)\n")
+    s.push("  setup-rules [--install-prebuilt]    Provision detection rules (idempotent)\n")
+    s.push("  verify [--timeout N]                Poll alerts index for at least one alert\n")
+    s.push("                                      (default: --timeout 90)\n")
+    s.push("\n")
+    s.push("OPTIONS:\n")
+    s.push("  --mode <seed|stream>                Compatibility mode selector\n")
+    s.push("  -h, --help                          Show this help message\n")
+    s.push("  -V, --version                       Show version\n")
+    s
+}
+
+fn parse_flag_value(args: [str], idx: u64, flag_name: str) -> (str, u64) fails { CliError } {
+    let cur = args[idx]
+    let eq_prefix = "${flag_name}="
+    if cur.starts_with(eq_prefix) {
+        return (cur[eq_prefix.len()..cur.len()].clone(), idx + 1)
+    }
+    if idx + 1 >= args.len() {
+        fail CliError { message: "missing value for ${flag_name}" }
+    }
+    (args[idx + 1].clone(), idx + 2)
+}
+
+fn parse_mode_command(mode: str) -> Command fails { CliError } {
+    match mode {
+        "seed" => .Seed
+        "stream" => .Stream { interval_secs: 5.0, count: 0 }
+        _ => fail CliError { message: "invalid --mode '${mode}' (expected 'seed' or 'stream')" }
+    }
+}
+
+/// Parses command-line arguments (excluding program name, matching `std.os.args()`).
+pub fn parse_args(args: [str]) -> Command fails { CliError } {
+    if args.len() == 0 {
+        return .Help
+    }
+    let first = args[0]
+
+    if first == "-h" || first == "--help" {
+        return .Help
+    }
+    if first == "-V" || first == "--version" {
+        return .Version
+    }
+    if first == "--mode" || first.starts_with("--mode=") {
+        let (mode_val, _) = parse_flag_value(args, 0, "--mode")?
+        return parse_mode_command(mode_val)?
+    }
+
+    if first == "seed" {
+        if args.len() > 1 && (args[1] == "-h" || args[1] == "--help") {
+            return .Help
+        }
+        if args.len() > 1 {
+            fail CliError { message: "unexpected argument '${args[1]}' for seed" }
+        }
+        return .Seed
+    }
+
+    if first == "stream" {
+        let interval_secs: f64 = 5.0
+        let count: u64 = 0
+        let i: u64 = 1
+        while i < args.len() {
+            let a = args[i]
+            if a == "-h" || a == "--help" {
+                return .Help
+            } else if a == "--interval" || a.starts_with("--interval=") {
+                let (val, next_i) = parse_flag_value(args, i, "--interval")?
+                let parsed = std.num.parse_f64(val) catch {
+                    std.Malformed { .. } => fail CliError { message: "invalid --interval '${val}'" }
+                }
+                if parsed < 0.0 {
+                    fail CliError { message: "--interval must be >= 0" }
+                }
+                interval_secs = parsed
+                i = next_i
+            } else if a == "--count" || a.starts_with("--count=") {
+                let (val, next_i) = parse_flag_value(args, i, "--count")?
+                let parsed = std.num.parse_u64(val) catch {
+                    std.Malformed { .. } | std.Overflow { .. } => fail CliError { message: "invalid --count '${val}'" }
+                }
+                count = parsed
+                i = next_i
+            } else {
+                fail CliError { message: "unknown option '${a}' for stream" }
+            }
+        }
+        return .Stream { interval_secs: interval_secs, count: count }
+    }
+
+    if first == "setup-rules" {
+        let install_prebuilt_flag = false
+        let i: u64 = 1
+        while i < args.len() {
+            let a = args[i]
+            if a == "-h" || a == "--help" {
+                return .Help
+            } else if a == "--install-prebuilt" {
+                install_prebuilt_flag = true
+                i += 1
+            } else {
+                fail CliError { message: "unknown option '${a}' for setup-rules" }
+            }
+        }
+        return .SetupRules { install_prebuilt: install_prebuilt_flag }
+    }
+
+    if first == "verify" {
+        let timeout_secs: u64 = 90
+        let i: u64 = 1
+        while i < args.len() {
+            let a = args[i]
+            if a == "-h" || a == "--help" {
+                return .Help
+            } else if a == "--timeout" || a.starts_with("--timeout=") {
+                let (val, next_i) = parse_flag_value(args, i, "--timeout")?
+                let parsed = std.num.parse_u64(val) catch {
+                    std.Malformed { .. } | std.Overflow { .. } => fail CliError { message: "invalid --timeout '${val}'" }
+                }
+                timeout_secs = parsed
+                i = next_i
+            } else {
+                fail CliError { message: "unknown option '${a}' for verify" }
+            }
+        }
+        return .Verify { timeout_secs: timeout_secs }
+    }
+
+    fail CliError { message: "unknown command '${first}'" }
+}

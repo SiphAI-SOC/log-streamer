@@ -60,12 +60,12 @@ pub fn ObjBuilder.build(move b: ObjBuilder) -> std.json.Value {
     .Object { keys: k, values: v }
 }
 
-pub fn str_val(s: str) -> std.json.Value {
+fn str_val(s: str) -> std.json.Value {
     .Str { value: s.clone() }
 }
 
 pub fn list_val(move items: Vec<std.json.Value>) -> std.json.Value {
-    let raw = match move items { Vec { items } => items }
+    let raw = match move items { Vec { items: inner } => inner }
     .List { items: raw }
 }
 
@@ -74,7 +74,7 @@ pub fn str_list_val(items: [str]) -> std.json.Value {
     for i in 0..items.len() {
         vals.push(.Str { value: items[i].clone() })
     }
-    let raw = match move vals { Vec { items } => items }
+    let raw = match move vals { Vec { items: inner } => inner }
     .List { items: raw }
 }
 
@@ -115,7 +115,7 @@ pub fn get_path_u64(doc: std.json.Value, path: str) -> Option<u64> {
 }
 
 /// Convenience helper returning a `bool` at a dot-separated path.
-pub fn get_path_bool(doc: std.json.Value, path: str) -> Option<bool> {
+fn get_path_bool(doc: std.json.Value, path: str) -> Option<bool> {
     match get_path(doc, path) {
         .Some(v) => v.as_bool()
         .None => .None

@@ -20,7 +20,7 @@ pub fn b64_utf16le(s: str) -> str {
 }
 
 /// Decodes standard Base64 UTF-16LE bytes back to an ASCII/UTF-8 string (for tests).
-pub fn decode_b64_utf16le(b64: str) -> str fails { std.Malformed } {
+fn decode_b64_utf16le(b64: str) -> str fails { std.Malformed } {
     let raw = std.enc.base64_decode_vec(std.bytes.of_str(b64).view_of(), .Standard)?
     let out = std.bytes.Bytes.with_capacity(raw.len() / 2)
     let i: u64 = 0

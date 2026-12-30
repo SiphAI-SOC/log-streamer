@@ -1,7 +1,7 @@
 namespace siphai_log_streamer
 
 /// Result returned by a successful Elasticsearch `_bulk` ingestion call.
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Show, Copy)
 pub struct BulkResult {
     pub ingested: u64,
     pub took: Option<u64>,
@@ -14,8 +14,9 @@ pub struct ClientOpError {
 }
 
 fn resp_text(body: Vec<u8>) -> str {
-    std.text.from_utf8_slice(body.view_of()) catch {
-        std.Malformed { .. } => ""
+    match try std.text.from_utf8_slice(body.view_of()) {
+        .Ok(s) => s
+        .Err(_) => ""
     }
 }
 
@@ -27,12 +28,12 @@ fn truncate_str(s: str, max_len: u64) -> str {
     }
 }
 
-fn apply_auth_header(move req: http.ClientRequest, cfg: AppConfig) -> http.ClientRequest {
+fn apply_auth_header(move req: http.ClientRequest, cfg: AppConfig) -> http.ClientRequest fails { ClientOpError } {
     match auth_header(cfg) {
         .Some(val) => {
             let headers = req.headers
             headers.set("Authorization", val) catch {
-                http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => ()
+                http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail ClientOpError { message: "invalid Authorization header" }
             }
             req.headers = headers
             req
@@ -68,7 +69,7 @@ pub fn bulk_ingest(
     let payload = build_bulk_ndjson(items)?
     let url = "${cfg.es_url}/_bulk"
     let r0 = http.ClientRequest.post(url)
-    let r1 = apply_auth_header(move r0, cfg)
+    let r1 = apply_auth_header(move r0, cfg)?
     let r2 = r1.with_header("Content-Type", "application/x-ndjson") catch {
         http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail ClientOpError { message: "invalid Content-Type header" }
     }
@@ -132,7 +133,10 @@ pub fn bulk_ingest(
 pub fn poll_alerts_once(cfg: AppConfig) -> bool needs { http.Client } {
     let url = "${cfg.es_url}/.alerts-security.alerts-default/_search"
     let r0 = http.ClientRequest.post(url)
-    let r1 = apply_auth_header(move r0, cfg)
+    let r1 = match try apply_auth_header(move r0, cfg) {
+        .Ok(r) => r
+        .Err(_) => return false
+    }
     let req = r1.with_json_body("{\"query\":{\"match_all\":{}},\"size\":1}")
 
     let resp = match try http.Client.execute(req) {
