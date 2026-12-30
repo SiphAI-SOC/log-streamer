@@ -76,7 +76,7 @@ pub fn bulk_ingest(
     let req = r2.with_text_body(payload)
 
     let resp = http.Client.execute(req) catch {
-        http.ClientError.Request { .. } => fail ClientOpError { message: "bulk request failed for ${url}" }
+        http.ClientError.Request { kind, .. } => fail ClientOpError { message: "bulk request failed for ${url}: ${kind}" }
         http.ClientError.Response { status, .. } => fail ClientOpError { message: "bulk failed ${status}" }
     }
     let body_text = resp_text(resp.body)

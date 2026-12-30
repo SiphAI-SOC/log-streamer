@@ -142,7 +142,7 @@ fn rule_exists(cfg: AppConfig, rule_id: str) -> bool needs { http.Client } fails
     let url = "${cfg.kibana_url}/api/detection_engine/rules?rule_id=${rule_id}"
     let req = with_kibana_headers(http.ClientRequest.get(url), cfg)?
     let resp = http.Client.execute(req) catch {
-        http.ClientError.Request { .. } => fail ClientOpError { message: "get rule failed for ${rule_id}" }
+        http.ClientError.Request { kind, .. } => fail ClientOpError { message: "get rule failed for ${rule_id}: ${kind}" }
         http.ClientError.Response { status, .. } => fail ClientOpError { message: "get rule failed ${status}" }
     }
     if resp.status == 200 {
@@ -172,7 +172,7 @@ pub fn provision_rules(cfg: AppConfig) -> Vec<str> needs { http.Client } fails {
             let r0 = with_kibana_headers(http.ClientRequest.put(url), cfg)?
             let req = r0.with_json_body(payload)
             let resp = http.Client.execute(req) catch {
-                http.ClientError.Request { .. } => fail ClientOpError { message: "update rule ${rid} request failed" }
+                http.ClientError.Request { kind, .. } => fail ClientOpError { message: "update rule ${rid} request failed: ${kind}" }
                 http.ClientError.Response { status, .. } => fail ClientOpError { message: "update rule ${rid} failed ${status}" }
             }
             if resp.status >= 400 {
@@ -184,7 +184,7 @@ pub fn provision_rules(cfg: AppConfig) -> Vec<str> needs { http.Client } fails {
             let r0 = with_kibana_headers(http.ClientRequest.post(url), cfg)?
             let req = r0.with_json_body(payload)
             let resp = http.Client.execute(req) catch {
-                http.ClientError.Request { .. } => fail ClientOpError { message: "create rule ${rid} request failed" }
+                http.ClientError.Request { kind, .. } => fail ClientOpError { message: "create rule ${rid} request failed: ${kind}" }
                 http.ClientError.Response { status, .. } => fail ClientOpError { message: "create rule ${rid} failed ${status}" }
             }
             if resp.status >= 400 {
@@ -202,7 +202,7 @@ pub fn install_prebuilt(cfg: AppConfig) -> str needs { http.Client } fails { Cli
     let url = "${cfg.kibana_url}/api/detection_engine/rules/prepackaged"
     let req = with_kibana_headers(http.ClientRequest.put(url), cfg)?
     let resp = http.Client.execute(req) catch {
-        http.ClientError.Request { .. } => fail ClientOpError { message: "install prebuilt request failed" }
+        http.ClientError.Request { kind, .. } => fail ClientOpError { message: "install prebuilt request failed: ${kind}" }
         http.ClientError.Response { status, .. } => fail ClientOpError { message: "install prebuilt failed ${status}" }
     }
     if resp.status >= 400 {
