@@ -1,0 +1,683 @@
+namespace siphai_log_streamer
+
+/// Error raised when a document fails ECS 9.6.0 validation.
+@derive(std.Eq, std.Show)
+pub struct ValidationError {
+    pub message: str,
+}
+
+fn is_upper_hex_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'A' && b <= 'F')
+}
+
+fn is_b64_char(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z')
+        || (b >= 'a' && b <= 'z')
+        || (b >= '0' && b <= '9')
+        || b == '+'
+        || b == '/'
+        || b == '='
+}
+
+fn is_alpha(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+fn is_valid_mac(s: str) -> bool {
+    if s.len() != 17 {
+        return false
+    }
+    for i in 0..17 {
+        let b = s.byte(i)
+        if (i % 3) == 2 {
+            if b != '-' {
+                return false
+            }
+        } else {
+            if !is_upper_hex_byte(b) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn is_valid_community_id(s: str) -> bool {
+    if !s.starts_with("1:") || s.len() < 3 {
+        return false
+    }
+    for i in 2..s.len() {
+        if !is_b64_char(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+fn is_windows_path(s: str) -> bool {
+    if s.starts_with("\\Device\\") {
+        return true
+    }
+    if s.len() >= 3 && is_alpha(s.byte(0)) && s.byte(1) == ':' && s.byte(2) == '\\' {
+        return true
+    }
+    false
+}
+
+fn is_valid_ip(s: str) -> bool {
+    if (try std.sys.Ipv4Addr.parse(s)).is_ok() {
+        return true
+    }
+    (try std.sys.Ipv6Addr.parse(s)).is_ok()
+}
+
+fn is_allowed_event_kind(v: str) -> bool {
+    match v {
+        "alert" | "asset" | "enrichment" | "event" | "metric"
+        | "pipeline_error" | "signal" | "state" => true
+        _ => false
+    }
+}
+
+fn is_allowed_event_category(v: str) -> bool {
+    match v {
+        "api" | "authentication" | "configuration" | "database" | "driver"
+        | "email" | "file" | "host" | "iam" | "intrusion_detection"
+        | "library" | "malware" | "network" | "package" | "process"
+        | "registry" | "session" | "threat" | "vulnerability" | "web" => true
+        _ => false
+    }
+}
+
+fn is_allowed_event_type(v: str) -> bool {
+    match v {
+        "access" | "admin" | "allowed" | "change" | "connection"
+        | "creation" | "deletion" | "denied" | "device" | "end"
+        | "error" | "group" | "indicator" | "info" | "installation"
+        | "protocol" | "start" | "user" => true
+        _ => false
+    }
+}
+
+fn is_allowed_event_outcome(v: str) -> bool {
+    match v {
+        "failure" | "success" | "unknown" => true
+        _ => false
+    }
+}
+
+fn is_allowed_os_type(v: str) -> bool {
+    match v {
+        "linux" | "macos" | "unix" | "windows" | "ios" | "android" => true
+        _ => false
+    }
+}
+
+fn is_allowed_network_direction(v: str) -> bool {
+    match v {
+        "ingress" | "egress" | "inbound" | "outbound"
+        | "internal" | "external" | "unknown" => true
+        _ => false
+    }
+}
+
+fn is_transport_name(v: str) -> bool {
+    match v {
+        "tcp" | "udp" | "icmp" | "ipv6-icmp" => true
+        _ => false
+    }
+}
+
+fn is_allowed_network_type(v: str) -> bool {
+    match v {
+        "ipv4" | "ipv6" | "ipsec" | "pim" => true
+        _ => false
+    }
+}
+
+fn check_no_dotted_keys(v: std.json.Value, prefix: str, mut errors: Vec<str>) {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let k = keys[i]
+                let full = if prefix.is_empty() { k.clone() } else { "${prefix}.${k}" }
+                if k.contains(".") {
+                    errors.push("dotted key not allowed in ECS JSON: '${full}'")
+                }
+                check_no_dotted_keys(values[i], full, mut errors)
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() {
+                let full = "${prefix}[${i}]"
+                check_no_dotted_keys(items[i], full, mut errors)
+            }
+        }
+        _ => ()
+    }
+}
+
+fn parse_utc_ts(v: std.json.Value, field: str, mut errors: Vec<str>) -> Option<std.time.Timestamp> {
+    let .Some(s) = v.as_str() else {
+        errors.push("${field} must be ISO-8601 UTC string ending with 'Z'")
+        return .None
+    }
+    if !s.ends_with("Z") {
+        errors.push("${field} must be ISO-8601 UTC string ending with 'Z', got '${s}'")
+        return .None
+    }
+    match try std.time.parse_rfc3339(s) {
+        .Ok(ts) => .Some(ts)
+        .Err(_) => {
+            errors.push("${field} is not a valid ISO-8601 timestamp: '${s}'")
+            .None
+        }
+    }
+}
+
+fn check_port_field(parent: std.json.Value, key: str, label: str, mut errors: Vec<str>) {
+    match parent.get_view(key) {
+        .Some(pv) => {
+            match pv.as_u64() {
+                .Some(p) => {
+                    if p > 65535 {
+                        errors.push("${label} must be an integer in 0..65535, got ${p}")
+                    }
+                }
+                .None => {
+                    errors.push("${label} must be an integer in 0..65535")
+                }
+            }
+        }
+        .None => ()
+    }
+}
+
+fn json_str_set(v: std.json.Value) -> Set<str> {
+    let out: Set<str> = Set.new()
+    match v {
+        .List { items } => {
+            for i in 0..items.len() {
+                match items[i] {
+                    .Str { value } => {
+                        let _ = out.insert(value.clone())
+                    }
+                    _ => ()
+                }
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+/// Validates a JSON document against the repository's ECS 9.6.0 rules.
+/// Returns a list of human-readable error strings (empty when valid).
+pub fn collect_ecs_errors(doc: std.json.Value, stream: Option<str>) -> Vec<str> {
+    let errors: Vec<str> = []
+
+    match doc {
+        .Object { .. } => ()
+        _ => {
+            errors.push("ECS document must be a JSON object")
+            return errors
+        }
+    }
+
+    check_no_dotted_keys(doc, "", mut errors)
+
+    let required: [str; 21] = [
+        "@timestamp",
+        "ecs.version",
+        "data_stream.type",
+        "data_stream.dataset",
+        "data_stream.namespace",
+        "event.kind",
+        "event.category",
+        "event.type",
+        "event.dataset",
+        "event.module",
+        "event.created",
+        "event.id",
+        "host.name",
+        "host.hostname",
+        "host.id",
+        "host.ip",
+        "host.os.type",
+        "agent.type",
+        "agent.name",
+        "agent.id",
+        "agent.version",
+    ]
+    for i in 0..required.len() {
+        let path = required[i]
+        match get_path(doc, path) {
+            .None => errors.push("missing required ECS field: ${path}")
+            .Some(v) => {
+                if is_blank_value(v) {
+                    errors.push("missing required ECS field: ${path}")
+                }
+            }
+        }
+    }
+
+    // Data stream consistency
+    match doc.get_view("data_stream") {
+        .Some(ds) => {
+            let ds_type = get_path_str(ds, "type")
+            let ds_dataset = get_path_str(ds, "dataset")
+            let ds_ns = get_path_str(ds, "namespace")
+            match (ds_type, ds_dataset, ds_ns) {
+                (.Some(dt), .Some(dd), .Some(dn)) => {
+                    let full_stream = "${dt}-${dd}-${dn}"
+                    match stream {
+                        .Some(expected) => {
+                            if full_stream != expected {
+                                errors.push("data_stream '${full_stream}' does not match stream '${expected}'")
+                            }
+                        }
+                        .None => ()
+                    }
+                    let ev_dataset = get_path_str(doc, "event.dataset")
+                    if ev_dataset != .Some(dd.clone()) {
+                        errors.push("event.dataset must equal data_stream.dataset '${dd}'")
+                    }
+                }
+                _ => ()
+            }
+        }
+        .None => ()
+    }
+
+    // Timestamps
+    let ts_at: Option<std.time.Timestamp> = match doc.get_view("@timestamp") {
+        .Some(v) => parse_utc_ts(v, "@timestamp", mut errors)
+        .None => .None
+    }
+    let ts_created: Option<std.time.Timestamp> = match get_path(doc, "event.created") {
+        .Some(v) => parse_utc_ts(v, "event.created", mut errors)
+        .None => .None
+    }
+    match (ts_at, ts_created) {
+        (.Some(a), .Some(c)) => {
+            if ts_ns(c) < ts_ns(a) {
+                errors.push("event.created must be >= @timestamp")
+            }
+        }
+        _ => ()
+    }
+    match get_path(doc, "event.ingested") {
+        .Some(v) => {
+            let _ = parse_utc_ts(v, "event.ingested", mut errors)
+        }
+        .None => ()
+    }
+
+    // Event categorization
+    match get_path_str(doc, "event.kind") {
+        .Some(k) => {
+            if !is_allowed_event_kind(k) {
+                errors.push("invalid event.kind: '${k}'")
+            }
+        }
+        .None => ()
+    }
+
+    match get_path(doc, "event.category") {
+        .Some(cat_v) => {
+            match cat_v {
+                .List { items } => {
+                    if items.len() == 0 {
+                        errors.push("event.category must be a non-empty list")
+                    } else {
+                        for i in 0..items.len() {
+                            match items[i] {
+                                .Str { value } => {
+                                    if !is_allowed_event_category(value) {
+                                        errors.push("invalid event.category value: '${value}'")
+                                    }
+                                }
+                                _ => errors.push("invalid event.category element")
+                            }
+                        }
+                    }
+                }
+                _ => errors.push("event.category must be a non-empty list")
+            }
+        }
+        .None => ()
+    }
+
+    match get_path(doc, "event.type") {
+        .Some(t_v) => {
+            match t_v {
+                .List { items } => {
+                    if items.len() == 0 {
+                        errors.push("event.type must be a non-empty list")
+                    } else {
+                        for i in 0..items.len() {
+                            match items[i] {
+                                .Str { value } => {
+                                    if !is_allowed_event_type(value) {
+                                        errors.push("invalid event.type value: '${value}'")
+                                    }
+                                }
+                                _ => errors.push("invalid event.type element")
+                            }
+                        }
+                    }
+                }
+                _ => errors.push("event.type must be a non-empty list")
+            }
+        }
+        .None => ()
+    }
+
+    match get_path_str(doc, "event.outcome") {
+        .Some(o) => {
+            if !is_allowed_event_outcome(o) {
+                errors.push("invalid event.outcome: '${o}'")
+            }
+        }
+        .None => ()
+    }
+
+    // Host / OS checks
+    let os_type = get_path_str(doc, "host.os.type")
+    match os_type {
+        .Some(ot) => {
+            if !is_allowed_os_type(ot) {
+                errors.push("invalid host.os.type: '${ot}'")
+            }
+        }
+        .None => ()
+    }
+
+    match get_path(doc, "host.ip") {
+        .Some(ip_list) => {
+            match ip_list {
+                .List { items } => {
+                    for i in 0..items.len() {
+                        match items[i] {
+                            .Str { value } => {
+                                if !is_valid_ip(value) {
+                                    errors.push("host.ip[${i}] is not a valid IP address: '${value}'")
+                                }
+                            }
+                            _ => errors.push("host.ip[${i}] must be an IP string")
+                        }
+                    }
+                }
+                _ => errors.push("host.ip must be a list of IP strings")
+            }
+        }
+        .None => errors.push("host.ip must be a list of IP strings")
+    }
+
+    match get_path(doc, "host.mac") {
+        .Some(mac_list) => {
+            match mac_list {
+                .List { items } => {
+                    for i in 0..items.len() {
+                        match items[i] {
+                            .Str { value } => {
+                                if !is_valid_mac(value) {
+                                    errors.push("host.mac[${i}] must be uppercase hyphen-separated RFC 7042 MAC, got '${value}'")
+                                }
+                            }
+                            _ => errors.push("host.mac[${i}] must be a string")
+                        }
+                    }
+                }
+                _ => errors.push("host.mac must be a list")
+            }
+        }
+        .None => ()
+    }
+
+    // Source / Destination checks
+    match doc.get_view("source") {
+        .Some(src) => {
+            match src.get_view("ip") {
+                .Some(sv) => {
+                    match sv.as_str() {
+                        .Some(s) => {
+                            if !is_valid_ip(s) {
+                                errors.push("source.ip is not a valid IP address: '${s}'")
+                            }
+                        }
+                        .None => errors.push("source.ip must be an IP string")
+                    }
+                }
+                .None => ()
+            }
+            check_port_field(src, "port", "source.port", mut errors)
+        }
+        .None => ()
+    }
+
+    match doc.get_view("destination") {
+        .Some(dst) => {
+            match dst.get_view("ip") {
+                .Some(dv) => {
+                    match dv.as_str() {
+                        .Some(s) => {
+                            if !is_valid_ip(s) {
+                                errors.push("destination.ip is not a valid IP address: '${s}'")
+                            }
+                        }
+                        .None => errors.push("destination.ip must be an IP string")
+                    }
+                }
+                .None => ()
+            }
+            check_port_field(dst, "port", "destination.port", mut errors)
+        }
+        .None => ()
+    }
+
+    // Network checks
+    match doc.get_view("network") {
+        .Some(net) => {
+            match get_path_str(net, "direction") {
+                .Some(d) => {
+                    if !is_allowed_network_direction(d) {
+                        errors.push("invalid network.direction: '${d}'")
+                    }
+                }
+                .None => ()
+            }
+            match get_path_str(net, "transport") {
+                .Some(tr) => {
+                    if !is_transport_name(tr) {
+                        errors.push("invalid network.transport: '${tr}'")
+                    }
+                }
+                .None => ()
+            }
+            match get_path_str(net, "protocol") {
+                .Some(pr) => {
+                    if pr != std.text.ascii_lower_str(pr) {
+                        errors.push("network.protocol must be lowercase string, got '${pr}'")
+                    } else if is_transport_name(pr) {
+                        errors.push("network.protocol must be an application layer protocol, not transport '${pr}'")
+                    }
+                }
+                .None => ()
+            }
+            match get_path_str(net, "type") {
+                .Some(nt) => {
+                    if !is_allowed_network_type(nt) {
+                        errors.push("invalid network.type: '${nt}'")
+                    }
+                }
+                .None => ()
+            }
+            match get_path_str(net, "community_id") {
+                .Some(cid) => {
+                    if !is_valid_community_id(cid) {
+                        errors.push("invalid network.community_id: '${cid}'")
+                    }
+                }
+                .None => ()
+            }
+
+            let sb = get_path_u64(doc, "source.bytes")
+            let db = get_path_u64(doc, "destination.bytes")
+            let nb = get_path_u64(net, "bytes")
+            match (sb, db, nb) {
+                (.Some(s), .Some(d), .Some(n)) => {
+                    if n != s + d {
+                        errors.push("network.bytes must equal source.bytes + destination.bytes")
+                    }
+                }
+                _ => ()
+            }
+
+            let sp = get_path_u64(doc, "source.packets")
+            let dp = get_path_u64(doc, "destination.packets")
+            let np = get_path_u64(net, "packets")
+            match (sp, dp, np) {
+                (.Some(s), .Some(d), .Some(n)) => {
+                    if n != s + d {
+                        errors.push("network.packets must equal source.packets + destination.packets")
+                    }
+                }
+                _ => ()
+            }
+        }
+        .None => ()
+    }
+
+    // Process checks
+    match doc.get_view("process") {
+        .Some(proc) => {
+            match proc.get_view("pid") {
+                .Some(pv) => {
+                    match pv.as_u64() {
+                        .Some(pid) => {
+                            if pid == 0 {
+                                errors.push("process.pid must be a positive int, got 0")
+                            }
+                        }
+                        .None => errors.push("process.pid must be a positive int")
+                    }
+                }
+                .None => ()
+            }
+            match proc.get_view("start") {
+                .Some(sv) => {
+                    let _ = parse_utc_ts(sv, "process.start", mut errors)
+                }
+                .None => ()
+            }
+            let args_v = proc.get_view("args")
+            let args_count_v = get_path_u64(proc, "args_count")
+            match (args_v, args_count_v) {
+                (.Some(av), .Some(ac)) => {
+                    match av {
+                        .List { items } => {
+                            if ac != items.len() {
+                                errors.push("process.args_count (${ac}) must equal len(process.args)")
+                            }
+                        }
+                        _ => errors.push("process.args must be a list")
+                    }
+                }
+                _ => ()
+            }
+            match (get_path_str(proc, "executable"), os_type) {
+                (.Some(exe), .Some(ot)) => {
+                    if ot == "windows" && !is_windows_path(exe) {
+                        errors.push("Windows host process.executable must be a Windows path, got '${exe}'")
+                    } else if ot == "linux" && !exe.starts_with("/") {
+                        errors.push("Linux host process.executable must start with '/', got '${exe}'")
+                    }
+                }
+                _ => ()
+            }
+        }
+        .None => ()
+    }
+
+    // Related pivoting checks
+    match doc.get_view("related") {
+        .Some(rel) => {
+            match rel.get_view("ip") {
+                .Some(rip_v) => {
+                    let rel_ips = json_str_set(rip_v)
+                    match get_path(doc, "host.ip") {
+                        .Some(hip_v) => {
+                            match hip_v {
+                                .List { items } => {
+                                    for i in 0..items.len() {
+                                        match items[i] {
+                                            .Str { value } => {
+                                                if !rel_ips.contains(value) {
+                                                    errors.push("related.ip missing IPs: ${value}")
+                                                }
+                                            }
+                                            _ => ()
+                                        }
+                                    }
+                                }
+                                _ => ()
+                            }
+                        }
+                        .None => ()
+                    }
+                    match get_path_str(doc, "source.ip") {
+                        .Some(sip) => {
+                            if !rel_ips.contains(sip) {
+                                errors.push("related.ip missing IPs: ${sip}")
+                            }
+                        }
+                        .None => ()
+                    }
+                    match get_path_str(doc, "destination.ip") {
+                        .Some(dip) => {
+                            if !rel_ips.contains(dip) {
+                                errors.push("related.ip missing IPs: ${dip}")
+                            }
+                        }
+                        .None => ()
+                    }
+                }
+                .None => ()
+            }
+            match (rel.get_view("user"), get_path_str(doc, "user.name")) {
+                (.Some(ruser_v), .Some(uname)) => {
+                    let rel_users = json_str_set(ruser_v)
+                    if !rel_users.contains(uname) {
+                        errors.push("related.user missing user.name '${uname}'")
+                    }
+                }
+                _ => ()
+            }
+            match (rel.get_view("hosts"), get_path_str(doc, "host.name")) {
+                (.Some(rhost_v), .Some(hname)) => {
+                    let rel_hosts = json_str_set(rhost_v)
+                    if !rel_hosts.contains(hname) {
+                        errors.push("related.hosts missing host.name '${hname}'")
+                    }
+                }
+                _ => ()
+            }
+        }
+        .None => ()
+    }
+
+    errors
+}
+
+/// Validates a JSON document against ECS 9.6.0, failing with `ValidationError` if any rule fails.
+pub fn validate_ecs_doc(
+    doc: std.json.Value,
+    stream: Option<str> = .None,
+) fails { ValidationError } {
+    let errors = collect_ecs_errors(doc, stream)
+    if errors.len() > 0 {
+        let joined = std.text.join(errors, "\n- ")
+        fail ValidationError { message: "ECS 9.6.0 validation failed:\n- ${joined}" }
+    }
+}

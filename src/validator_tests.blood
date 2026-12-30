@@ -1,0 +1,158 @@
+namespace siphai_log_streamer
+
+fn sample_linux_net_doc() -> std.json.Value {
+    let src = obj()
+    src.str_field("ip", "10.0.10.15")
+    src.u64_field("port", 51234)
+    src.u64_field("bytes", 120)
+    src.u64_field("packets", 2)
+
+    let dst = obj()
+    dst.str_field("ip", "93.184.216.34")
+    dst.u64_field("port", 443)
+    dst.u64_field("bytes", 380)
+    dst.u64_field("packets", 4)
+
+    let cid = community_id_v1("10.0.10.15", "93.184.216.34", "tcp", 51234, 443) ?? "1:invalid"
+    let net = obj()
+    net.str_field("direction", "outbound")
+    net.str_field("transport", "tcp")
+    net.str_field("protocol", "tls")
+    net.str_field("type", "ipv4")
+    net.u64_field("bytes", 500)
+    net.u64_field("packets", 6)
+    net.str_field("community_id", cid)
+
+    let proc = obj()
+    proc.u64_field("pid", 1234)
+    proc.str_field("name", "curl")
+    proc.str_field("executable", "/usr/bin/curl")
+    proc.str_list_field("args", ["/usr/bin/curl", "https://example.com"])
+    proc.u64_field("args_count", 2)
+
+    let usr = obj()
+    usr.str_field("name", "deploy")
+
+    let extra = obj()
+    extra.val_field("source", src.build())
+    extra.val_field("destination", dst.build())
+    extra.val_field("network", net.build())
+    extra.val_field("process", proc.build())
+    extra.val_field("user", usr.build())
+
+    let host = web_prod_01()
+    let opts = EcsDocOptions {
+        kind: "event",
+        category: ["network"],
+        event_type: ["connection", "start"],
+        outcome: .Some("success"),
+        action: .Some("connection_attempted"),
+        stream: .Some("logs-endpoint.events.network-default"),
+        module: .None,
+        original: .None,
+        host_val: .Some(host_ecs(host)),
+        agent_val: .Some(agent_ecs(host, "endpoint")),
+        extra: extra.build(),
+    }
+    build_ecs_doc(ts_from_ms(1735689600000), opts, mut std.rand.seeded(1))
+}
+
+test "validator accepts valid doc" {
+    let doc = sample_linux_net_doc()
+    validate_ecs_doc(doc, .Some("logs-endpoint.events.network-default"))?
+}
+
+test "validator rejects dotted key" {
+    let doc = set_field(sample_linux_net_doc(), "event.custom", str_val("bad"))
+    let errs = collect_ecs_errors(doc, .None)
+    assert errs.len() > 0
+    assert std.text.join(errs, ";").contains("dotted key")
+}
+
+test "validator rejects transport in network.protocol" {
+    let base = sample_linux_net_doc()
+    let net = match base.get_view("network") {
+        .Some(v) => set_field(v, "protocol", str_val("tcp"))
+        .None => obj().build()
+    }
+    let doc = set_field(base, "network", move net)
+    let errs = collect_ecs_errors(doc, .None)
+    assert std.text.join(errs, ";").contains("network.protocol")
+}
+
+test "validator rejects invalid event.category" {
+    let base = sample_linux_net_doc()
+    let ev = match base.get_view("event") {
+        .Some(v) => set_field(v, "category", str_list_val(["not_a_category"]))
+        .None => obj().build()
+    }
+    let doc = set_field(base, "event", move ev)
+    let errs = collect_ecs_errors(doc, .None)
+    assert std.text.join(errs, ";").contains("event.category")
+}
+
+test "validator rejects mismatched stream" {
+    let doc = sample_linux_net_doc()
+    let errs = collect_ecs_errors(doc, .Some("logs-system.auth-default"))
+    assert std.text.join(errs, ";").contains("data_stream")
+}
+
+test "validator rejects mismatched network.bytes" {
+    let base = sample_linux_net_doc()
+    let net = match base.get_view("network") {
+        .Some(v) => set_field(v, "bytes", std.json.Value.from_u64(999))
+        .None => obj().build()
+    }
+    let doc = set_field(base, "network", move net)
+    let errs = collect_ecs_errors(doc, .None)
+    assert std.text.join(errs, ";").contains("network.bytes")
+}
+
+test "validator rejects windows path on linux host" {
+    let base = sample_linux_net_doc()
+    let proc = match base.get_view("process") {
+        .Some(v) => set_field(v, "executable", str_val("C:\\Windows\\System32\\powershell.exe"))
+        .None => obj().build()
+    }
+    let doc = set_field(base, "process", move proc)
+    let errs = collect_ecs_errors(doc, .None)
+    assert std.text.join(errs, ";").contains("Linux host process.executable")
+}
+
+test "validator rejects linux path on windows host" {
+    let host = workstation_07()
+    let proc = obj()
+    proc.u64_field("pid", 4212)
+    proc.str_field("name", "bash")
+    proc.str_field("executable", "/usr/bin/bash")
+    let extra = obj()
+    extra.val_field("process", proc.build())
+
+    let opts = EcsDocOptions {
+        kind: "event",
+        category: ["process"],
+        event_type: ["start"],
+        outcome: .Some("success"),
+        action: .None,
+        stream: .Some("logs-endpoint.events.process-default"),
+        module: .None,
+        original: .None,
+        host_val: .Some(host_ecs(host)),
+        agent_val: .Some(agent_ecs(host, "endpoint")),
+        extra: extra.build(),
+    }
+    let doc = build_ecs_doc(ts_from_ms(1735689600000), opts, mut std.rand.seeded(2))
+    let errs = collect_ecs_errors(doc, .None)
+    assert std.text.join(errs, ";").contains("Windows host process.executable")
+}
+
+test "validator rejects missing related.ip" {
+    let base = sample_linux_net_doc()
+    let rel = match base.get_view("related") {
+        .Some(v) => set_field(v, "ip", str_list_val(["10.0.10.15"]))
+        .None => obj().build()
+    }
+    let doc = set_field(base, "related", move rel)
+    let errs = collect_ecs_errors(doc, .None)
+    assert std.text.join(errs, ";").contains("related.ip")
+}
