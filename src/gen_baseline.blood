@@ -4,7 +4,6 @@ fn gen_baseline_auth_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> Str
     let lhosts = linux_hosts()
     let host_idx = rng.below(lhosts.len())
     let host = lhosts[host_idx]
-    let host_ip = host.ip[0]
     let users: [str; 3] = ["admin", "deploy", "ubuntu"]
     let user_key = rng_choice_str(mut rng, users)
     let user_id = linux_user_id(user_key) ?? "1001"
@@ -12,15 +11,25 @@ fn gen_baseline_auth_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> Str
 
     if rng.unit() < 0.7 {
         let bastion = bastion_01()
-        let src_ip = if host.hostname != bastion.hostname {
+        let is_fail = rng.unit() < 0.20
+        let target_host = if is_fail { bastion } else { host }
+        let target_host_ip = target_host.ip[0]
+        let src_ip = if target_host.hostname != bastion.hostname {
             bastion.ip[0].clone()
         } else {
             let last = rng.range_u64(10, 61)
             "10.0.30.${last}"
         }
         let src_port = rng.range_u64(42000, 61001).to_u16()
-        let msg = "Accepted publickey for ${user_key} from ${src_ip} port ${src_port} ssh2: ED25519 SHA256:x7K2p9mQ1rT4vW8z"
-        let original = "${format_syslog_ts(ts)} ${host.hostname} sshd[${pid}]: ${msg}"
+        let ssh_ev = if is_fail { "Failed" } else { "Accepted" }
+        let ssh_method = if is_fail { "password" } else { "publickey" }
+        let outcome = if is_fail { "failure" } else { "success" }
+        let msg = if is_fail {
+            "Failed password for ${user_key} from ${src_ip} port ${src_port} ssh2"
+        } else {
+            "Accepted publickey for ${user_key} from ${src_ip} port ${src_port} ssh2: ED25519 SHA256:x7K2p9mQ1rT4vW8z"
+        }
+        let original = "${format_syslog_ts(ts)} ${target_host.hostname} sshd[${pid}]: ${msg}"
 
         let src = obj()
         src.str_field("ip", src_ip)
@@ -28,11 +37,11 @@ fn gen_baseline_auth_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> Str
         src.u64_field("port", src_port.to_u64())
 
         let dst = obj()
-        dst.str_field("ip", host_ip)
-        dst.str_field("address", host_ip)
+        dst.str_field("ip", target_host_ip)
+        dst.str_field("address", target_host_ip)
         dst.u64_field("port", 22)
 
-        let cid = community_id_v1(src_ip, host_ip, "tcp", src_port, 22) ?? ""
+        let cid = community_id_v1(src_ip, target_host_ip, "tcp", src_port, 22) ?? ""
         let net = obj()
         net.str_field("transport", "tcp")
         net.str_field("protocol", "ssh")
@@ -73,8 +82,8 @@ fn gen_baseline_auth_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> Str
         log_b.val_field("syslog", sl.build())
 
         let ssh_b = obj()
-        ssh_b.str_field("method", "publickey")
-        ssh_b.str_field("event", "Accepted")
+        ssh_b.str_field("method", ssh_method)
+        ssh_b.str_field("event", ssh_ev)
         let auth_b = obj()
         auth_b.val_field("ssh", ssh_b.build())
         let sys_b = obj()
@@ -95,13 +104,13 @@ fn gen_baseline_auth_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> Str
             kind: "event",
             category: ["authentication"],
             event_type: ["start"],
-            outcome: .Some("success"),
+            outcome: .Some(outcome),
             action: .Some("ssh_login"),
             stream: .Some(AUTH_STREAM),
             module: .Some("system"),
             original: .Some(original),
-            host_val: .Some(host_ecs(host)),
-            agent_val: .Some(agent_ecs(host, "filebeat")),
+            host_val: .Some(host_ecs(target_host)),
+            agent_val: .Some(agent_ecs(target_host, "filebeat")),
             extra: extra.build(),
         }
         return StreamEvent { stream: AUTH_STREAM, doc: build_ecs_doc(ts, opts, mut rng) }
@@ -537,7 +546,14 @@ fn gen_baseline_network_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> 
             "db-prod-01.corp.siphai.internal",
             "pypi.org",
         ]
-        let qname = rng_choice_str(mut rng, qnames)
+        let is_nxdomain = rng.unit() < 0.20
+        let dns_outcome = if is_nxdomain { "failure" } else { "success" }
+        let dns_rcode = if is_nxdomain { "NXDOMAIN" } else { "NOERROR" }
+        let qname = if is_nxdomain {
+            "missing-internal-host.corp.siphai.internal"
+        } else {
+            rng_choice_str(mut rng, qnames)
+        }
         let dst_ip = "10.0.1.2"
         let src_bytes = rng.range_u64(58, 97)
         let dst_bytes = rng.range_u64(90, 241)
@@ -576,6 +592,7 @@ fn gen_baseline_network_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> 
         let dns = obj()
         dns.str_field("id", "${rng.range_u64(1, 65536)}")
         dns.str_field("type", "query")
+        dns.str_field("response_code", dns_rcode)
         dns.val_field("question", q.build())
 
         let extra = obj()
@@ -590,7 +607,7 @@ fn gen_baseline_network_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> 
             kind: "event",
             category: ["network"],
             event_type: ["connection", "protocol"],
-            outcome: .Some("success"),
+            outcome: .Some(dns_outcome),
             action: .Some("dns_query"),
             stream: .Some(NET_STREAM),
             module: .Some("endpoint"),
