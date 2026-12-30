@@ -1,0 +1,259 @@
+namespace siphai_log_streamer
+
+/// Operating system profile for synthetic hosts.
+@derive(std.Eq, std.Show)
+pub struct OsProfile {
+    pub os_type: str,
+    pub platform: str,
+    pub family: str,
+    pub name: str,
+    pub version: str,
+    pub kernel: str,
+    pub full: str,
+}
+
+/// Host identity and Elastic Agent metadata profile.
+@derive(std.Eq, std.Show)
+pub struct HostProfile {
+    pub hostname: str,
+    pub name: str,
+    pub domain: str,
+    pub ip: Vec<str>,
+    pub mac: Vec<str>,
+    pub id: str,
+    pub agent_id: str,
+    pub agent_ephemeral_id: str,
+    pub architecture: str,
+    pub os: OsProfile,
+}
+
+pub fn ubuntu_2204() -> OsProfile {
+    OsProfile {
+        os_type: "linux",
+        platform: "ubuntu",
+        family: "debian",
+        name: "Ubuntu",
+        version: "22.04.4 LTS (Jammy Jellyfish)",
+        kernel: "5.15.0-105-generic",
+        full: "Ubuntu 22.04.4 LTS (Jammy Jellyfish)",
+    }
+}
+
+pub fn windows_11_ent() -> OsProfile {
+    OsProfile {
+        os_type: "windows",
+        platform: "windows",
+        family: "windows",
+        name: "Windows 11 Enterprise",
+        version: "10.0.22631",
+        kernel: "10.0.22631.3593",
+        full: "Windows 11 Enterprise 10.0.22631",
+    }
+}
+
+pub fn web_prod_01() -> HostProfile {
+    HostProfile {
+        hostname: "web-prod-01",
+        name: "web-prod-01.corp.siphai.internal",
+        domain: "corp.siphai.internal",
+        ip: ["10.0.10.15"],
+        mac: ["00-50-56-A1-10-15"],
+        id: "4f8e1a2b-3c4d-4e5f-8a9b-101010101501",
+        agent_id: "a1b2c3d4-1015-4000-8000-000000001015",
+        agent_ephemeral_id: "e1f2a3b4-1015-4000-8000-000000001015",
+        architecture: "x86_64",
+        os: ubuntu_2204(),
+    }
+}
+
+pub fn app_prod_02() -> HostProfile {
+    HostProfile {
+        hostname: "app-prod-02",
+        name: "app-prod-02.corp.siphai.internal",
+        domain: "corp.siphai.internal",
+        ip: ["10.0.10.22"],
+        mac: ["00-50-56-A1-10-22"],
+        id: "4f8e1a2b-3c4d-4e5f-8a9b-101010102202",
+        agent_id: "a1b2c3d4-1022-4000-8000-000000001022",
+        agent_ephemeral_id: "e1f2a3b4-1022-4000-8000-000000001022",
+        architecture: "x86_64",
+        os: ubuntu_2204(),
+    }
+}
+
+pub fn db_prod_01() -> HostProfile {
+    HostProfile {
+        hostname: "db-prod-01",
+        name: "db-prod-01.corp.siphai.internal",
+        domain: "corp.siphai.internal",
+        ip: ["10.0.20.10"],
+        mac: ["00-50-56-A1-20-10"],
+        id: "4f8e1a2b-3c4d-4e5f-8a9b-101020101001",
+        agent_id: "a1b2c3d4-2010-4000-8000-000000002010",
+        agent_ephemeral_id: "e1f2a3b4-2010-4000-8000-000000002010",
+        architecture: "x86_64",
+        os: ubuntu_2204(),
+    }
+}
+
+pub fn bastion_01() -> HostProfile {
+    HostProfile {
+        hostname: "bastion-01",
+        name: "bastion-01.corp.siphai.internal",
+        domain: "corp.siphai.internal",
+        ip: ["10.0.1.5"],
+        mac: ["00-50-56-A1-01-05"],
+        id: "4f8e1a2b-3c4d-4e5f-8a9b-100001000501",
+        agent_id: "a1b2c3d4-0105-4000-8000-000000000105",
+        agent_ephemeral_id: "e1f2a3b4-0105-4000-8000-000000000105",
+        architecture: "x86_64",
+        os: ubuntu_2204(),
+    }
+}
+
+pub fn workstation_07() -> HostProfile {
+    HostProfile {
+        hostname: "WORKSTATION-07",
+        name: "workstation-07.corp.siphai.internal",
+        domain: "CORP",
+        ip: ["10.0.30.20"],
+        mac: ["00-50-56-B2-30-20"],
+        id: "7c9d2e1f-5a6b-4c7d-9e8f-103030200707",
+        agent_id: "b2c3d4e5-3020-4000-8000-000000003020",
+        agent_ephemeral_id: "f2a3b4c5-3020-4000-8000-000000003020",
+        architecture: "x86_64",
+        os: windows_11_ent(),
+    }
+}
+
+pub fn workstation_14() -> HostProfile {
+    HostProfile {
+        hostname: "WORKSTATION-14",
+        name: "workstation-14.corp.siphai.internal",
+        domain: "CORP",
+        ip: ["10.0.30.42"],
+        mac: ["00-50-56-B2-30-42"],
+        id: "7c9d2e1f-5a6b-4c7d-9e8f-103030421414",
+        agent_id: "b2c3d4e5-3042-4000-8000-000000003042",
+        agent_ephemeral_id: "f2a3b4c5-3042-4000-8000-000000003042",
+        architecture: "x86_64",
+        os: windows_11_ent(),
+    }
+}
+
+pub fn linux_hosts() -> Vec<HostProfile> {
+    [web_prod_01(), app_prod_02(), db_prod_01(), bastion_01()]
+}
+
+pub fn windows_hosts() -> Vec<HostProfile> {
+    [workstation_07(), workstation_14()]
+}
+
+pub fn all_hosts() -> Vec<HostProfile> {
+    [
+        web_prod_01(),
+        app_prod_02(),
+        db_prod_01(),
+        bastion_01(),
+        workstation_07(),
+        workstation_14(),
+    ]
+}
+
+/// Returns the ECS `user` object for a known Linux user, if present.
+pub fn linux_user_ecs(name: str) -> Option<std.json.Value> {
+    let uid = match name {
+        "admin" => "1001"
+        "deploy" => "1002"
+        "ubuntu" => "1000"
+        "www-data" => "33"
+        "root" => "0"
+        _ => return .None
+    }
+    let g = obj()
+    g.str_field("id", uid)
+    g.str_field("name", name)
+
+    let u = obj()
+    u.str_field("name", name)
+    u.str_field("id", uid)
+    u.val_field("group", g.build())
+    .Some(u.build())
+}
+
+/// Returns the Linux UID string for a known user name.
+pub fn linux_user_id(name: str) -> Option<str> {
+    match name {
+        "admin" => .Some("1001")
+        "deploy" => .Some("1002")
+        "ubuntu" => .Some("1000")
+        "www-data" => .Some("33")
+        "root" => .Some("0")
+        _ => .None
+    }
+}
+
+/// Returns the ECS `user` object for a known Windows user, if present.
+pub fn windows_user_ecs(name: str) -> Option<std.json.Value> {
+    match name {
+        "jdoe" => {
+            let u = obj()
+            u.str_field("name", "jdoe")
+            u.str_field("id", "S-1-5-21-3623811015-3361044348-30300820-1013")
+            u.str_field("domain", "CORP")
+            u.str_field("full_name", "John Doe")
+            .Some(u.build())
+        }
+        "asmith" => {
+            let u = obj()
+            u.str_field("name", "asmith")
+            u.str_field("id", "S-1-5-21-3623811015-3361044348-30300820-1024")
+            u.str_field("domain", "CORP")
+            u.str_field("full_name", "Alice Smith")
+            .Some(u.build())
+        }
+        "SYSTEM" => {
+            let u = obj()
+            u.str_field("name", "SYSTEM")
+            u.str_field("id", "S-1-5-18")
+            u.str_field("domain", "NT AUTHORITY")
+            u.str_field("full_name", "SYSTEM")
+            .Some(u.build())
+        }
+        _ => .None
+    }
+}
+
+/// Formats a `HostProfile` as an ECS `host` object.
+pub fn host_ecs(profile: HostProfile) -> std.json.Value {
+    let os_b = obj()
+    os_b.str_field("type", profile.os.os_type)
+    os_b.str_field("platform", profile.os.platform)
+    os_b.str_field("family", profile.os.family)
+    os_b.str_field("name", profile.os.name)
+    os_b.str_field("version", profile.os.version)
+    os_b.str_field("kernel", profile.os.kernel)
+    os_b.str_field("full", profile.os.full)
+
+    let h = obj()
+    h.str_field("name", profile.name)
+    h.str_field("hostname", profile.hostname)
+    h.str_field("id", profile.id)
+    h.val_field("ip", list_from_vec_str(profile.ip))
+    h.val_field("mac", list_from_vec_str(profile.mac))
+    h.str_field("architecture", profile.architecture)
+    h.str_field("domain", profile.domain)
+    h.val_field("os", os_b.build())
+    h.build()
+}
+
+/// Formats a `HostProfile` as an ECS `agent` object.
+pub fn agent_ecs(profile: HostProfile, agent_type: str, version: str = "8.15.2") -> std.json.Value {
+    let a = obj()
+    a.str_field("type", agent_type)
+    a.str_field("name", profile.hostname)
+    a.str_field("id", profile.agent_id)
+    a.str_field("ephemeral_id", profile.agent_ephemeral_id)
+    a.str_field("version", version)
+    a.build()
+}

@@ -1,0 +1,30 @@
+namespace siphai_log_streamer
+
+test "inventory hosts and profiles" {
+    assert linux_hosts().len() == 4
+    assert windows_hosts().len() == 2
+    assert all_hosts().len() == 6
+
+    let web = web_prod_01()
+    let hv = host_ecs(web)
+    assert get_path_str(hv, "hostname") == .Some("web-prod-01")
+    assert get_path_str(hv, "os.type") == .Some("linux")
+    assert get_path_str(hv, "os.platform") == .Some("ubuntu")
+
+    let av = agent_ecs(web, "filebeat")
+    assert get_path_str(av, "type") == .Some("filebeat")
+    assert get_path_str(av, "version") == .Some("8.15.2")
+}
+
+test "inventory users" {
+    assert linux_user_id("admin") == .Some("1001")
+    assert linux_user_id("unknown").is_none()
+
+    match windows_user_ecs("jdoe") {
+        .Some(u) => {
+            assert get_path_str(u, "domain") == .Some("CORP")
+            assert get_path_str(u, "full_name") == .Some("John Doe")
+        }
+        .None => assert false
+    }
+}
