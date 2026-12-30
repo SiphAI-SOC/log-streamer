@@ -1,0 +1,18 @@
+namespace siphai_log_streamer
+
+pub fn version() -> str {
+    "0.1.0"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out("siphai-log-streamer ${version()}\n") catch {
+            std.sys.IoError { .. } => return 1
+        }
+        0
+    }
+}
+
+test "version is set" {
+    assert version() == "0.1.0"
+}

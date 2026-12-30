@@ -1,4 +1,6 @@
 .blood/
+target/
+dist/
 *.exe
 *.dll
 *.pdb
@@ -6,4 +8,8 @@
 *.exp
 *.o
 *.obj
+*.out
+.env
+/siphai_log_streamer
 /siphai_log_streamer_blood
+/siphai-log-streamer
