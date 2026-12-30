@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   BLOOD_VERSION: "0.0.28"
 
@@ -15,6 +19,7 @@ jobs:
   check-and-test:
     name: Check, lint, test & build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -27,7 +32,7 @@ jobs:
             blood_cpu: ""
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Clang (Linux)
         if: runner.os == 'Linux'
@@ -67,8 +72,8 @@ jobs:
           echo "${install_dir}" >> "$GITHUB_PATH"
           "${install_dir}/blood" --version
 
-      - name: Lock dependencies
-        run: blood pkg lock
+      - name: Fetch locked dependencies
+        run: blood pkg fetch
 
       - name: Check
         run: blood check
@@ -86,3 +91,4 @@ jobs:
           mkdir -p dist
           blood build -o dist/log-streamer
           ls -lh dist/log-streamer
+          ./dist/log-streamer --version
