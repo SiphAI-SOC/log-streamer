@@ -24,13 +24,13 @@ pub struct CliError {
     pub message: str,
 }
 
-/// Help / usage banner for `siphai-log-streamer`.
+/// Help / usage banner for `log-streamer`.
 pub fn usage_text() -> str {
-    let s = "siphai-log-streamer — Synthetic ECS 9.6.0 data stream & detection rule seeder\n"
+    let s = "log-streamer — Synthetic ECS 9.6.0 data stream & detection rule seeder\n"
     s.push("\n")
     s.push("USAGE:\n")
-    s.push("  siphai-log-streamer <COMMAND> [OPTIONS]\n")
-    s.push("  siphai-log-streamer --mode <seed|stream>\n")
+    s.push("  log-streamer <COMMAND> [OPTIONS]\n")
+    s.push("  log-streamer --mode <seed|stream>\n")
     s.push("\n")
     s.push("COMMANDS:\n")
     s.push("  seed                                One-shot scenario injection\n")

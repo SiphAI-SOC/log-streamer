@@ -12,4 +12,4 @@ dist/
 .env
 /siphai_log_streamer
 /siphai_log_streamer_blood
-/siphai-log-streamer
+/log-streamer

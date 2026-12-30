@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for contributing to `siphai-log-streamer`!
+Thank you for contributing to `log-streamer`!
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ blood pkg lock
 blood check
 blood lint
 blood test
-blood build -o siphai-log-streamer
+blood build -o log-streamer
 ```
 
 ## Releases

@@ -21,13 +21,28 @@ Production-grade Blood (`0.0.28`) rewrite of `siphai-log-streamer`: a synthetic 
 
 ## Installation
 
-### Prebuilt Binary (Recommended)
+### Homebrew (Recommended)
+
+Supported on macOS (Apple Silicon) and Linux (`x86_64`, `arm64`):
+
+```sh
+brew tap siphai-soc/tap
+brew install siphai-soc/tap/log-streamer
+```
+
+Upgrade to the latest release:
+
+```sh
+brew update && brew upgrade log-streamer
+```
+
+### Prebuilt Binary
 
 Download the archive for your platform (`linux-x86_64`, `linux-arm64`, or `macos-arm64`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/SiphAI-SOC/log-streamer/releases):
 
 ```sh
-tar -xzf siphai-log-streamer-v0.1.0-<target>.tar.gz
-./siphai-log-streamer --version
+tar -xzf log-streamer-v0.2.0-<target>.tar.gz
+./log-streamer --version
 ```
 
 Verify checksum before extracting:
@@ -44,7 +59,7 @@ Requires **Clang 16+** and **Blood `0.0.28`**.
 
 ```sh
 blood pkg lock
-blood build -o siphai-log-streamer
+blood build -o log-streamer
 ```
 
 ## Configuration
@@ -64,25 +79,25 @@ Copy `.env.example` to `.env` and edit as needed (process environment variables 
 
 ```sh
 # One-shot scenario injection (SSH brute force, PowerShell/curl|sh, C2 beacon, baseline)
-siphai-log-streamer seed
+log-streamer seed
 # Compatibility mode flag:
-siphai-log-streamer --mode seed
+log-streamer --mode seed
 
 # Continuous live log stream simulation (5s interval, infinite by default)
-siphai-log-streamer stream --interval 5.0
-siphai-log-streamer stream --interval 2.0 --count 10
-siphai-log-streamer --mode stream
+log-streamer stream --interval 5.0
+log-streamer stream --interval 2.0 --count 10
+log-streamer --mode stream
 
 # Idempotently create/update detection rules in Kibana
-siphai-log-streamer setup-rules
-siphai-log-streamer setup-rules --install-prebuilt
+log-streamer setup-rules
+log-streamer setup-rules --install-prebuilt
 
 # Poll .alerts-security.alerts-default until at least one alert appears
-siphai-log-streamer verify --timeout 90
+log-streamer verify --timeout 90
 
 # Help & version
-siphai-log-streamer --help
-siphai-log-streamer --version
+log-streamer --help
+log-streamer --version
 ```
 
 ### Data Streams & Detection Rules

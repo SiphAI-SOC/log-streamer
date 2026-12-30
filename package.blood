@@ -1,6 +1,6 @@
 Package {
     name: "siphai_log_streamer"
-    version: "0.1.0"
+    version: "0.2.0"
     toolchain: "0.0.28"
     entry: "siphai_log_streamer.main"
     src: "src"

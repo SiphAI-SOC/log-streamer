@@ -1,7 +1,7 @@
 namespace siphai_log_streamer
 
 pub fn version() -> str {
-    "0.1.0"
+    "0.2.0"
 }
 
 fn println_out(s: str) needs { std.sys.Stdio } {
@@ -53,7 +53,7 @@ fn run_command(cmd: Command) -> u8 needs { http.Client, std.sys.Clock, std.sys.E
             0
         }
         .Version => {
-            println_out("siphai-log-streamer ${version()}")
+            println_out("log-streamer ${version()}")
             0
         }
         .Seed => {
@@ -149,7 +149,7 @@ pub fn main() -> u8 {
         let cmd = parse_args(args.view_of()) catch {
             CliError { message } => {
                 std.sys.Stdio.eprintln("error: ${message}")
-                std.sys.Stdio.eprintln("Run 'siphai-log-streamer --help' for usage.")
+                std.sys.Stdio.eprintln("Run 'log-streamer --help' for usage.")
                 return 2
             }
         }
@@ -158,5 +158,5 @@ pub fn main() -> u8 {
 }
 
 test "version is set" {
-    assert version() == "0.1.0"
+    assert version() == "0.2.0"
 }

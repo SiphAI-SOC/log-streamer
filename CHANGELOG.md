@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-30
+
+### Changed
+- Renamed released binary, CLI name, and `--version`/`--help` banners from `siphai-log-streamer` to `log-streamer` to match the repository name.
+
+### Added
+- Homebrew tap distribution support via `SiphAI-SOC/homebrew-tap` and automatic `repository_dispatch` trigger on release (`notify-homebrew`).
+
 ## [0.1.0] - 2026-12-30
 
 ### Added
