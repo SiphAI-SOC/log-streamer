@@ -64,16 +64,22 @@ blood build -o log-streamer
 
 ## Configuration
 
-Copy `.env.example` to `.env` and edit as needed (process environment variables override `.env`):
+Copy `.env.example` to `.env` and edit as needed. Precedence order (highest to lowest):
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `ES_URL` | `http://localhost:9200` | Elasticsearch base URL |
-| `KIBANA_URL` | `http://localhost:5601` | Kibana base URL |
-| `ES_API_KEY` | *(empty)* | Elastic API key (`Authorization: ApiKey ...`) |
-| `ES_USERNAME` | *(empty)* | Basic auth username (used if `ES_API_KEY` is unset) |
-| `ES_PASSWORD` | *(empty)* | Basic auth password |
-| `VERIFY_TLS` | `false` | TLS verification flag (`1`, `true`, `yes`) |
+1. **CLI flags** (may be placed before or after the subcommand)
+2. **Process environment variables**
+3. **`.env` file** (default `.env`, or custom path via `--env-file`)
+4. **Built-in defaults**
+
+| CLI Flag | Env Variable | Default | Description |
+| --- | --- | --- | --- |
+| `--es-url <url>` | `ES_URL` | `http://localhost:9200` | Elasticsearch base URL |
+| `--kibana-url <url>` | `KIBANA_URL` | `http://localhost:5601` | Kibana base URL |
+| `--es-api-key <key>` | `ES_API_KEY` | *(empty)* | Elastic API key (`Authorization: ApiKey ...`) |
+| `--es-username <user>` | `ES_USERNAME` | *(empty)* | Basic auth username (used if `ES_API_KEY` is unset) |
+| `--es-password <pass>` | `ES_PASSWORD` | *(empty)* | Basic auth password |
+| `--verify-tls[=<bool>]` / `--no-verify-tls` | `VERIFY_TLS` | `false` | TLS verification flag (`1`, `true`, `yes` / `0`, `false`, `no`) |
+| `--env-file <path>` | *(none)* | `.env` | Path to `.env` file |
 
 ## Usage
 
@@ -82,6 +88,10 @@ Copy `.env.example` to `.env` and edit as needed (process environment variables 
 log-streamer seed
 # Compatibility mode flag:
 log-streamer --mode seed
+
+# Override .env / environment variables via CLI flags (before or after command)
+log-streamer --es-url https://es.example:9200 --es-api-key "$KEY" --verify-tls seed
+log-streamer stream --interval 2.0 --count 10 --env-file prod.env --no-verify-tls
 
 # Continuous live log stream simulation (5s interval, infinite by default)
 log-streamer stream --interval 5.0
