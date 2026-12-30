@@ -1,7 +1,7 @@
 namespace siphai_log_streamer
 
 pub fn version() -> str {
-    "0.4.0"
+    "0.3.1"
 }
 
 fn println_out(s: str) needs { std.sys.Stdio } {
@@ -165,7 +165,7 @@ pub fn main() -> u8 {
 }
 
 test "version is set" {
-    assert version() == "0.4.0"
+    assert version() == "0.3.1"
 }
 
 test "build_seed_batch produces valid ECS events across all scenarios" {
