@@ -32,3 +32,61 @@ test "cli parse setup-rules and verify" {
     assert parse_args(["verify", "--timeout=45"])? == .Verify { timeout_secs: 45 }
     assert (try parse_args(["unknown"])).is_err()
 }
+
+test "cli parse config flags before and after subcommand" {
+    let parsed = parse_cli([
+        "--es-url", "https://es.example:9200",
+        "--env-file=custom.env",
+        "stream",
+        "--interval", "2.0",
+        "--kibana-url=https://kb.example:5601",
+        "--es-api-key", "k123",
+        "--es-username", "alice",
+        "--es-password=secret",
+        "--verify-tls",
+    ])?
+    assert parsed.command == .Stream { interval_secs: 2.0, count: 0 }
+    assert parsed.config.es_url == .Some("https://es.example:9200")
+    assert parsed.config.kibana_url == .Some("https://kb.example:5601")
+    assert parsed.config.es_api_key == .Some("k123")
+    assert parsed.config.es_username == .Some("alice")
+    assert parsed.config.es_password == .Some("secret")
+    assert parsed.config.verify_tls == .Some(true)
+    assert parsed.config.env_file == .Some("custom.env")
+
+    let parsed_mode = parse_cli([
+        "--no-verify-tls",
+        "--mode", "seed",
+        "--es-url=http://override:9200",
+    ])?
+    assert parsed_mode.command == .Seed
+    assert parsed_mode.config.verify_tls == .Some(false)
+    assert parsed_mode.config.es_url == .Some("http://override:9200")
+}
+
+test "cli parse verify-tls forms and errors" {
+    assert parse_cli(["seed", "--verify-tls"])?.config.verify_tls == .Some(true)
+    assert parse_cli(["seed", "--no-verify-tls"])?.config.verify_tls == .Some(false)
+    assert parse_cli(["seed", "--verify-tls=true"])?.config.verify_tls == .Some(true)
+    assert parse_cli(["seed", "--verify-tls=false"])?.config.verify_tls == .Some(false)
+    assert (try parse_cli(["seed", "--verify-tls=maybe"])).is_err()
+    assert (try parse_cli(["seed", "--es-url"])).is_err()
+    assert (try parse_cli(["seed", "--kibana-url"])).is_err()
+    assert (try parse_cli(["seed", "--es-api-key"])).is_err()
+    assert (try parse_cli(["seed", "--es-username"])).is_err()
+    assert (try parse_cli(["seed", "--es-password"])).is_err()
+    assert (try parse_cli(["seed", "--env-file"])).is_err()
+    assert (try parse_cli(["--mode", "seed", "extra"])).is_err()
+}
+
+test "usage text lists all config override flags" {
+    let u = usage_text()
+    assert u.contains("--es-url")
+    assert u.contains("--kibana-url")
+    assert u.contains("--es-api-key")
+    assert u.contains("--es-username")
+    assert u.contains("--es-password")
+    assert u.contains("--verify-tls")
+    assert u.contains("--no-verify-tls")
+    assert u.contains("--env-file")
+}

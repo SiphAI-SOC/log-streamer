@@ -44,7 +44,7 @@ fn build_stream_batch(base_ts: std.time.Timestamp) -> Vec<StreamEvent> {
     items
 }
 
-fn run_command(cmd: Command) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn run_command(cmd: Command, overrides: ConfigOverrides) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     match cmd {
         .Help => {
             std.sys.Stdio.write_out(usage_text()) catch {
@@ -57,7 +57,7 @@ fn run_command(cmd: Command) -> u8 needs { http.Client, std.sys.Clock, std.sys.E
             0
         }
         .Seed => {
-            let cfg = load_config()
+            let cfg = load_config_with_overrides(overrides)
             let items = build_seed_batch(now_utc())
             let res = bulk_ingest(cfg, items.view_of()) catch {
                 ValidationError { message } => {
@@ -73,7 +73,7 @@ fn run_command(cmd: Command) -> u8 needs { http.Client, std.sys.Clock, std.sys.E
             0
         }
         .Stream { interval_secs, count } => {
-            let cfg = load_config()
+            let cfg = load_config_with_overrides(overrides)
             let sleep_ms = (interval_secs * 1000.0).to_i64()
             let i: u64 = 0
             loop {
@@ -99,7 +99,7 @@ fn run_command(cmd: Command) -> u8 needs { http.Client, std.sys.Clock, std.sys.E
             }
         }
         .SetupRules { install_prebuilt: want_prebuilt } => {
-            let cfg = load_config()
+            let cfg = load_config_with_overrides(overrides)
             let msgs = provision_rules(cfg) catch {
                 ClientOpError { message } => {
                     std.sys.Stdio.eprintln("error: ${message}")
@@ -121,7 +121,7 @@ fn run_command(cmd: Command) -> u8 needs { http.Client, std.sys.Clock, std.sys.E
             0
         }
         .Verify { timeout_secs } => {
-            let cfg = load_config()
+            let cfg = load_config_with_overrides(overrides)
             let found = poll_alerts(cfg, timeout_secs)
             if found {
                 println_out("alert found")
@@ -146,14 +146,14 @@ pub fn main() -> u8 {
         http.Client.Reactor(reactor_cfg),
     } {
         let args = std.os.args()
-        let cmd = parse_args(args.view_of()) catch {
+        let parsed = parse_cli(args.view_of()) catch {
             CliError { message } => {
                 std.sys.Stdio.eprintln("error: ${message}")
                 std.sys.Stdio.eprintln("Run 'log-streamer --help' for usage.")
                 return 2
             }
         }
-        run_command(cmd)
+        run_command(parsed.command, parsed.config)
     }
 }
 

@@ -18,6 +18,13 @@ pub enum Command {
     Version,
 }
 
+/// Parsed CLI command together with optional config flag overrides.
+@derive(std.Eq, std.Show)
+pub struct ParsedCli {
+    pub command: Command,
+    pub config: ConfigOverrides,
+}
+
 /// Error returned when CLI arguments cannot be parsed.
 @derive(std.Eq, std.Show)
 pub struct CliError {
@@ -29,8 +36,8 @@ pub fn usage_text() -> str {
     let s = "log-streamer — Synthetic ECS 9.6.0 data stream & detection rule seeder\n"
     s.push("\n")
     s.push("USAGE:\n")
-    s.push("  log-streamer <COMMAND> [OPTIONS]\n")
-    s.push("  log-streamer --mode <seed|stream>\n")
+    s.push("  log-streamer [CONFIG OPTIONS] <COMMAND> [OPTIONS]\n")
+    s.push("  log-streamer [CONFIG OPTIONS] --mode <seed|stream>\n")
     s.push("\n")
     s.push("COMMANDS:\n")
     s.push("  seed                                One-shot scenario injection\n")
@@ -44,7 +51,28 @@ pub fn usage_text() -> str {
     s.push("  --mode <seed|stream>                Compatibility mode selector\n")
     s.push("  -h, --help                          Show this help message\n")
     s.push("  -V, --version                       Show version\n")
+    s.push("\n")
+    s.push("CONFIG OPTIONS (override env vars and .env):\n")
+    s.push("  --es-url <url>                      Elasticsearch base URL (env: ES_URL)\n")
+    s.push("  --kibana-url <url>                  Kibana base URL (env: KIBANA_URL)\n")
+    s.push("  --es-api-key <key>                  Elastic API key (env: ES_API_KEY)\n")
+    s.push("  --es-username <user>                Basic auth username (env: ES_USERNAME)\n")
+    s.push("  --es-password <pass>                Basic auth password (env: ES_PASSWORD)\n")
+    s.push("  --verify-tls[=<bool>]               Enable/set TLS verification (env: VERIFY_TLS)\n")
+    s.push("  --no-verify-tls                     Disable TLS verification (env: VERIFY_TLS)\n")
+    s.push("  --env-file <path>                   Path to .env file (default: .env)\n")
     s
+}
+
+fn parse_bool_flag(raw: str, flag_name: str) -> bool fails { CliError } {
+    let lower = std.text.ascii_lower_str(raw.trim())
+    if lower == "1" || lower == "true" || lower == "yes" {
+        return true
+    }
+    if lower == "0" || lower == "false" || lower == "no" {
+        return false
+    }
+    fail CliError { message: "invalid ${flag_name} value '${raw}' (expected true|false)" }
 }
 
 fn parse_flag_value(args: [str], idx: u64, flag_name: str) -> (str, u64) fails { CliError } {
@@ -67,8 +95,66 @@ fn parse_mode_command(mode: str) -> Command fails { CliError } {
     }
 }
 
+/// Parses CLI arguments into a command and optional config flag overrides.
+/// Config flags may appear before or after the subcommand.
+pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
+    let overrides = empty_overrides()
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--es-url" || a.starts_with("--es-url=") {
+            let (val, next_i) = parse_flag_value(args, i, "--es-url")?
+            overrides.es_url = .Some(val)
+            i = next_i
+        } else if a == "--kibana-url" || a.starts_with("--kibana-url=") {
+            let (val, next_i) = parse_flag_value(args, i, "--kibana-url")?
+            overrides.kibana_url = .Some(val)
+            i = next_i
+        } else if a == "--es-api-key" || a.starts_with("--es-api-key=") {
+            let (val, next_i) = parse_flag_value(args, i, "--es-api-key")?
+            overrides.es_api_key = .Some(val)
+            i = next_i
+        } else if a == "--es-username" || a.starts_with("--es-username=") {
+            let (val, next_i) = parse_flag_value(args, i, "--es-username")?
+            overrides.es_username = .Some(val)
+            i = next_i
+        } else if a == "--es-password" || a.starts_with("--es-password=") {
+            let (val, next_i) = parse_flag_value(args, i, "--es-password")?
+            overrides.es_password = .Some(val)
+            i = next_i
+        } else if a == "--verify-tls" {
+            overrides.verify_tls = .Some(true)
+            i += 1
+        } else if a == "--no-verify-tls" {
+            overrides.verify_tls = .Some(false)
+            i += 1
+        } else if a.starts_with("--verify-tls=") {
+            let (val, next_i) = parse_flag_value(args, i, "--verify-tls")?
+            overrides.verify_tls = .Some(parse_bool_flag(val, "--verify-tls")?)
+            i = next_i
+        } else if a == "--env-file" || a.starts_with("--env-file=") {
+            let (val, next_i) = parse_flag_value(args, i, "--env-file")?
+            overrides.env_file = .Some(val)
+            i = next_i
+        } else {
+            rest.push(a.clone())
+            i += 1
+        }
+    }
+    let cmd = parse_command(rest.view_of())?
+    ParsedCli {
+        command: cmd,
+        config: overrides,
+    }
+}
+
 /// Parses command-line arguments (excluding program name, matching `std.os.args()`).
 pub fn parse_args(args: [str]) -> Command fails { CliError } {
+    parse_cli(args)?.command
+}
+
+fn parse_command(args: [str]) -> Command fails { CliError } {
     if args.len() == 0 {
         return .Help
     }
@@ -81,7 +167,13 @@ pub fn parse_args(args: [str]) -> Command fails { CliError } {
         return .Version
     }
     if first == "--mode" || first.starts_with("--mode=") {
-        let (mode_val, _) = parse_flag_value(args, 0, "--mode")?
+        let (mode_val, next_i) = parse_flag_value(args, 0, "--mode")?
+        if next_i < args.len() {
+            if args[next_i] == "-h" || args[next_i] == "--help" {
+                return .Help
+            }
+            fail CliError { message: "unexpected argument '${args[next_i]}' for --mode" }
+        }
         return parse_mode_command(mode_val)?
     }
 
