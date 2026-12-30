@@ -1,0 +1,546 @@
+namespace siphai_log_streamer
+
+pub const WEB_STREAM: str = "logs-nginx.access-default"
+pub const FIREWALL_STREAM: str = "logs-firewall.traffic-default"
+pub const VPN_STREAM: str = "logs-vpn.session-default"
+
+const PORTAL_DOMAIN: str = "portal.corp.siphai.internal"
+const PROXY_DST_IP: str = "203.0.113.77"
+const PROXY_DST_DOMAIN: str = "evil.example"
+const VPN_NORMAL_SRC_IP: str = "192.0.2.45"
+const BENIGN_CLIENT_IP: str = "192.0.2.100"
+
+fn moscow_geo() -> std.json.Value {
+    let loc = obj()
+    loc.f64_field("lat", 55.7558)
+    loc.f64_field("lon", 37.6173)
+
+    let g = obj()
+    g.str_field("country_iso_code", "RU")
+    g.str_field("country_name", "Russia")
+    g.str_field("city_name", "Moscow")
+    g.str_field("continent_name", "Europe")
+    g.val_field("location", loc.build())
+    g.build()
+}
+
+fn build_http_obj(method: str, status_code: u64) -> std.json.Value {
+    let req = obj()
+    req.str_field("method", method)
+
+    let resp = obj()
+    resp.u64_field("status_code", status_code)
+
+    let h = obj()
+    h.val_field("request", req.build())
+    h.val_field("response", resp.build())
+    h.build()
+}
+
+fn build_url_obj(
+    scheme: str,
+    domain: str,
+    path: str,
+    query: Option<str>,
+    full: str,
+) -> std.json.Value {
+    let u = obj()
+    u.str_field("scheme", scheme)
+    u.str_field("domain", domain)
+    u.str_field("path", path)
+    match query {
+        .Some(q) => u.str_field("query", q)
+        .None => ()
+    }
+    u.str_field("full", full)
+    u.build()
+}
+
+fn build_web_event(
+    ts: std.time.Timestamp,
+    host: HostProfile,
+    event_type: Vec<str>,
+    outcome: str,
+    action: str,
+    method: str,
+    status_code: u64,
+    scheme: str,
+    domain: str,
+    path: str,
+    query: Option<str>,
+    full_url: str,
+    src_ip: str,
+    src_port: u16,
+    dst_ip: str,
+    dst_port: u16,
+    direction: str,
+    user_agent: str,
+    user_val: Option<std.json.Value>,
+    message: str,
+    mut rng: std.rand.Rng,
+) -> std.json.Value {
+    let src = obj()
+    src.str_field("ip", src_ip)
+    src.str_field("address", src_ip)
+    src.u64_field("port", src_port.to_u64())
+
+    let client = obj()
+    client.str_field("ip", src_ip)
+    client.u64_field("port", src_port.to_u64())
+
+    let dst = obj()
+    dst.str_field("ip", dst_ip)
+    dst.str_field("address", dst_ip)
+    dst.u64_field("port", dst_port.to_u64())
+    dst.str_field("domain", domain)
+
+    let cid = community_id_v1(src_ip, dst_ip, "tcp", src_port, dst_port) ?? ""
+    let net = obj()
+    net.str_field("direction", direction)
+    net.str_field("transport", "tcp")
+    net.str_field("protocol", "http")
+    net.str_field("type", "ipv4")
+    if !cid.is_empty() {
+        net.str_field("community_id", cid)
+    }
+
+    let ua = obj()
+    ua.str_field("original", user_agent)
+
+    let extra = obj()
+    extra.val_field("http", build_http_obj(method, status_code))
+    extra.val_field("url", build_url_obj(scheme, domain, path, query, full_url))
+    extra.val_field("source", src.build())
+    extra.val_field("client", client.build())
+    extra.val_field("destination", dst.build())
+    extra.val_field("network", net.build())
+    extra.val_field("user_agent", ua.build())
+    match user_val {
+        .Some(u) => extra.val_field("user", u.clone())
+        .None => ()
+    }
+    extra.str_field("message", message)
+
+    let opts = EcsDocOptions {
+        kind: "event",
+        category: ["web"],
+        event_type: event_type.clone(),
+        outcome: .Some(outcome.clone()),
+        action: .Some(action.clone()),
+        stream: .Some(WEB_STREAM),
+        module: .Some("nginx"),
+        original: .None,
+        host_val: .Some(host_ecs(host)),
+        agent_val: .Some(agent_ecs(host, "filebeat")),
+        extra: extra.build(),
+    }
+    build_ecs_doc(ts, opts, mut rng)
+}
+
+/// Generates synthetic web/WAF events: a WAF-blocked SQLi attempt, an outbound proxy
+/// download of a suspicious PowerShell payload, and two benign HTTP access logs.
+pub fn gen_web_waf_events(
+    seed: Option<u64> = .None,
+    base_ts: std.time.Timestamp = ts_from_ms(1735689600000),
+) -> Vec<StreamEvent> {
+    let rng = seeded_rng(seed, ts_ns(base_ts))
+    let web_host = web_prod_01()
+    let web_ip = web_host.ip[0]
+    let ws_host = workstation_07()
+    let ws_ip = ws_host.ip[0]
+    let out: Vec<StreamEvent> = []
+
+    // Event 1: WAF blocked SQLi attack on web-prod-01
+    let p1 = rng.range_u64(49152, 65001).to_u16()
+    let sqli_query = "id=1' OR '1'='1"
+    let sqli_url = "https://portal.corp.siphai.internal/api/v1/users?id=1' OR '1'='1"
+    let ev1 = build_web_event(
+        ts_add_ms(base_ts, -9000),
+        web_host,
+        ["access", "denied"],
+        "failure",
+        "waf_blocked",
+        "GET",
+        403,
+        "https",
+        PORTAL_DOMAIN,
+        "/api/v1/users",
+        .Some(sqli_query),
+        sqli_url,
+        SSH_SRC_IP,
+        p1,
+        web_ip,
+        443,
+        "inbound",
+        "sqlmap/1.7.11",
+        .None,
+        "WAF blocked SQLi request from ${SSH_SRC_IP} to ${sqli_url}",
+        mut rng,
+    )
+    out.push(StreamEvent { stream: WEB_STREAM, doc: move ev1 })
+
+    // Event 2: Outbound proxy download of evil.example/payload.ps1 from workstation-07
+    let p2 = rng.range_u64(49152, 65001).to_u16()
+    let payload_url = "http://evil.example/payload.ps1"
+    let ev2 = build_web_event(
+        ts_add_ms(base_ts, -6000),
+        ws_host,
+        ["access"],
+        "success",
+        "http_request",
+        "GET",
+        200,
+        "http",
+        PROXY_DST_DOMAIN,
+        "/payload.ps1",
+        .None,
+        payload_url,
+        ws_ip,
+        p2,
+        PROXY_DST_IP,
+        80,
+        "outbound",
+        "Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1",
+        windows_user_ecs("jdoe"),
+        "Outbound HTTP GET ${payload_url} returned 200",
+        mut rng,
+    )
+    out.push(StreamEvent { stream: WEB_STREAM, doc: move ev2 })
+
+    // Event 3: Benign 200 OK web access
+    let p3 = rng.range_u64(49152, 65001).to_u16()
+    let index_url = "https://portal.corp.siphai.internal/index.html"
+    let ev3 = build_web_event(
+        ts_add_ms(base_ts, -3000),
+        web_host,
+        ["access"],
+        "success",
+        "http_request",
+        "GET",
+        200,
+        "https",
+        PORTAL_DOMAIN,
+        "/index.html",
+        .None,
+        index_url,
+        BENIGN_CLIENT_IP,
+        p3,
+        web_ip,
+        443,
+        "inbound",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+        .None,
+        "GET /index.html HTTP/1.1 200",
+        mut rng,
+    )
+    out.push(StreamEvent { stream: WEB_STREAM, doc: move ev3 })
+
+    // Event 4: Benign 404 Not Found web access
+    let p4 = rng.range_u64(49152, 65001).to_u16()
+    let favicon_url = "https://portal.corp.siphai.internal/favicon.ico"
+    let ev4 = build_web_event(
+        base_ts,
+        web_host,
+        ["access"],
+        "failure",
+        "http_request",
+        "GET",
+        404,
+        "https",
+        PORTAL_DOMAIN,
+        "/favicon.ico",
+        .None,
+        favicon_url,
+        BENIGN_CLIENT_IP,
+        p4,
+        web_ip,
+        443,
+        "inbound",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+        .None,
+        "GET /favicon.ico HTTP/1.1 404",
+        mut rng,
+    )
+    out.push(StreamEvent { stream: WEB_STREAM, doc: move ev4 })
+
+    out
+}
+
+fn build_firewall_event(
+    ts: std.time.Timestamp,
+    host: HostProfile,
+    src_ip: str,
+    src_port: u16,
+    dst_ip: str,
+    dst_port: u16,
+    direction: str,
+    protocol: str,
+    allowed: bool,
+    src_bytes: u64,
+    dst_bytes: u64,
+    src_packets: u64,
+    dst_packets: u64,
+    mut rng: std.rand.Rng,
+) -> std.json.Value {
+    let action = if allowed { "allow" } else { "deny" }
+    let outcome = if allowed { "success" } else { "failure" }
+    let ev_type: Vec<str> = if allowed {
+        ["connection", "allowed"]
+    } else {
+        ["connection", "denied"]
+    }
+
+    let src = obj()
+    src.str_field("ip", src_ip)
+    src.str_field("address", src_ip)
+    src.u64_field("port", src_port.to_u64())
+    src.u64_field("bytes", src_bytes)
+    src.u64_field("packets", src_packets)
+
+    let dst = obj()
+    dst.str_field("ip", dst_ip)
+    dst.str_field("address", dst_ip)
+    dst.u64_field("port", dst_port.to_u64())
+    dst.u64_field("bytes", dst_bytes)
+    dst.u64_field("packets", dst_packets)
+
+    let cid = community_id_v1(src_ip, dst_ip, "tcp", src_port, dst_port) ?? ""
+    let net = obj()
+    net.str_field("direction", direction)
+    net.str_field("transport", "tcp")
+    net.str_field("protocol", protocol)
+    net.str_field("type", "ipv4")
+    net.u64_field("bytes", src_bytes + dst_bytes)
+    net.u64_field("packets", src_packets + dst_packets)
+    if !cid.is_empty() {
+        net.str_field("community_id", cid)
+    }
+
+    let msg = "firewall ${action} tcp ${src_ip}:${src_port} -> ${dst_ip}:${dst_port} (${protocol})"
+
+    let extra = obj()
+    extra.val_field("source", src.build())
+    extra.val_field("destination", dst.build())
+    extra.val_field("network", net.build())
+    extra.str_field("message", msg)
+
+    let opts = EcsDocOptions {
+        kind: "event",
+        category: ["network"],
+        event_type: ev_type,
+        outcome: .Some(outcome.clone()),
+        action: .Some(action.clone()),
+        stream: .Some(FIREWALL_STREAM),
+        module: .Some("firewall"),
+        original: .None,
+        host_val: .Some(host_ecs(host)),
+        agent_val: .Some(agent_ecs(host, "filebeat")),
+        extra: extra.build(),
+    }
+    build_ecs_doc(ts, opts, mut rng)
+}
+
+/// Generates synthetic firewall traffic events: 3 perimeter deny probes against web-prod-01
+/// and 2 internal allow flows across web -> app -> db tiers.
+pub fn gen_firewall_events(
+    seed: Option<u64> = .None,
+    base_ts: std.time.Timestamp = ts_from_ms(1735689600000),
+) -> Vec<StreamEvent> {
+    let rng = seeded_rng(seed, ts_ns(base_ts))
+    let web_host = web_prod_01()
+    let app_host = app_prod_02()
+    let db_host = db_prod_01()
+    let web_ip = web_host.ip[0]
+    let app_ip = app_host.ip[0]
+    let db_ip = db_host.ip[0]
+    let out: Vec<StreamEvent> = []
+
+    let deny_ports: [u16; 3] = [3389, 445, 5432]
+    let deny_protos: [str; 3] = ["rdp", "smb", "pgsql"]
+    for i in 0..deny_ports.len() {
+        let sport = rng.range_u64(42000, 61001).to_u16()
+        let sb = rng.range_u64(60, 181)
+        let db: u64 = 0
+        let sp = rng.range_u64(1, 4)
+        let dp: u64 = 0
+        let ts = ts_add_ms(base_ts, -((deny_ports.len() - i).to_i64() * 2000))
+        let doc = build_firewall_event(
+            ts,
+            web_host,
+            SSH_SRC_IP,
+            sport,
+            web_ip,
+            deny_ports[i],
+            "inbound",
+            deny_protos[i],
+            false,
+            sb,
+            db,
+            sp,
+            dp,
+            mut rng,
+        )
+        out.push(StreamEvent { stream: FIREWALL_STREAM, doc: move doc })
+    }
+
+    // Internal allow: web-prod-01 -> app-prod-02:8080 (http)
+    let p_app = rng.range_u64(49152, 65001).to_u16()
+    let sb_app = rng.range_u64(400, 1201)
+    let db_app = rng.range_u64(1000, 4097)
+    let sp_app = rng.range_u64(6, 15)
+    let dp_app = rng.range_u64(8, 20)
+    let allow_app = build_firewall_event(
+        ts_add_ms(base_ts, -1000),
+        web_host,
+        web_ip,
+        p_app,
+        app_ip,
+        8080,
+        "internal",
+        "http",
+        true,
+        sb_app,
+        db_app,
+        sp_app,
+        dp_app,
+        mut rng,
+    )
+    out.push(StreamEvent { stream: FIREWALL_STREAM, doc: move allow_app })
+
+    // Internal allow: app-prod-02 -> db-prod-01:5432 (pgsql)
+    let p_db = rng.range_u64(49152, 65001).to_u16()
+    let sb_db = rng.range_u64(250, 901)
+    let db_db = rng.range_u64(600, 3201)
+    let sp_db = rng.range_u64(5, 12)
+    let dp_db = rng.range_u64(5, 15)
+    let allow_db = build_firewall_event(
+        base_ts,
+        app_host,
+        app_ip,
+        p_db,
+        db_ip,
+        5432,
+        "internal",
+        "pgsql",
+        true,
+        sb_db,
+        db_db,
+        sp_db,
+        dp_db,
+        mut rng,
+    )
+    out.push(StreamEvent { stream: FIREWALL_STREAM, doc: move allow_db })
+
+    out
+}
+
+/// Generates synthetic VPN session events: a normal corporate login and an anomalous
+/// remote authentication failure from Moscow geo coordinates.
+pub fn gen_vpn_events(
+    seed: Option<u64> = .None,
+    base_ts: std.time.Timestamp = ts_from_ms(1735689600000),
+) -> Vec<StreamEvent> {
+    let rng = seeded_rng(seed, ts_ns(base_ts))
+    let bastion = bastion_01()
+    let bastion_ip = bastion.ip[0]
+    let out: Vec<StreamEvent> = []
+
+    // Event 1: Normal corporate VPN login for asmith
+    let p1 = rng.range_u64(49152, 65001).to_u16()
+    let src1 = obj()
+    src1.str_field("ip", VPN_NORMAL_SRC_IP)
+    src1.str_field("address", VPN_NORMAL_SRC_IP)
+    src1.u64_field("port", p1.to_u64())
+
+    let dst1 = obj()
+    dst1.str_field("ip", bastion_ip)
+    dst1.str_field("address", bastion_ip)
+    dst1.u64_field("port", 1194)
+
+    let cid1 = community_id_v1(VPN_NORMAL_SRC_IP, bastion_ip, "udp", p1, 1194) ?? ""
+    let net1 = obj()
+    net1.str_field("direction", "inbound")
+    net1.str_field("transport", "udp")
+    net1.str_field("protocol", "vpn")
+    net1.str_field("type", "ipv4")
+    if !cid1.is_empty() {
+        net1.str_field("community_id", cid1)
+    }
+
+    let extra1 = obj()
+    extra1.val_field("source", src1.build())
+    extra1.val_field("destination", dst1.build())
+    extra1.val_field("network", net1.build())
+    match windows_user_ecs("asmith") {
+        .Some(u) => extra1.val_field("user", move u)
+        .None => ()
+    }
+    extra1.str_field("message", "vpn session established for user asmith from 192.0.2.45")
+
+    let opts1 = EcsDocOptions {
+        kind: "event",
+        category: ["authentication", "network"],
+        event_type: ["start", "connection"],
+        outcome: .Some("success"),
+        action: .Some("vpn_connect"),
+        stream: .Some(VPN_STREAM),
+        module: .Some("vpn"),
+        original: .None,
+        host_val: .Some(host_ecs(bastion)),
+        agent_val: .Some(agent_ecs(bastion, "filebeat")),
+        extra: extra1.build(),
+    }
+    let doc1 = build_ecs_doc(ts_add_ms(base_ts, -5000), opts1, mut rng)
+    out.push(StreamEvent { stream: VPN_STREAM, doc: move doc1 })
+
+    // Event 2: Anomalous remote VPN failure for jdoe from SSH_SRC_IP (Moscow geo)
+    let p2 = rng.range_u64(49152, 65001).to_u16()
+    let src2 = obj()
+    src2.str_field("ip", SSH_SRC_IP)
+    src2.str_field("address", SSH_SRC_IP)
+    src2.u64_field("port", p2.to_u64())
+    src2.val_field("geo", moscow_geo())
+
+    let dst2 = obj()
+    dst2.str_field("ip", bastion_ip)
+    dst2.str_field("address", bastion_ip)
+    dst2.u64_field("port", 1194)
+
+    let cid2 = community_id_v1(SSH_SRC_IP, bastion_ip, "udp", p2, 1194) ?? ""
+    let net2 = obj()
+    net2.str_field("direction", "inbound")
+    net2.str_field("transport", "udp")
+    net2.str_field("protocol", "vpn")
+    net2.str_field("type", "ipv4")
+    if !cid2.is_empty() {
+        net2.str_field("community_id", cid2)
+    }
+
+    let extra2 = obj()
+    extra2.val_field("source", src2.build())
+    extra2.val_field("destination", dst2.build())
+    extra2.val_field("network", net2.build())
+    match windows_user_ecs("jdoe") {
+        .Some(u) => extra2.val_field("user", move u)
+        .None => ()
+    }
+    extra2.str_field("message", "vpn authentication failed for user jdoe from ${SSH_SRC_IP}")
+
+    let opts2 = EcsDocOptions {
+        kind: "event",
+        category: ["authentication", "network"],
+        event_type: ["start", "connection"],
+        outcome: .Some("failure"),
+        action: .Some("vpn_auth_failed"),
+        stream: .Some(VPN_STREAM),
+        module: .Some("vpn"),
+        original: .None,
+        host_val: .Some(host_ecs(bastion)),
+        agent_val: .Some(agent_ecs(bastion, "filebeat")),
+        extra: extra2.build(),
+    }
+    let doc2 = build_ecs_doc(base_ts, opts2, mut rng)
+    out.push(StreamEvent { stream: VPN_STREAM, doc: move doc2 })
+
+    out
+}

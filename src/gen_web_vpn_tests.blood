@@ -1,0 +1,117 @@
+namespace siphai_log_streamer
+
+test "web and WAF generator produces valid ECS events" {
+    let events = gen_web_waf_events(.Some(42), ts_from_ms(1735689600000))
+    assert events.len() == 4
+
+    for i in 0..events.len() {
+        let ev = events[i]
+        assert ev.stream == WEB_STREAM
+        validate_ecs_doc(ev.doc, .Some(ev.stream.clone()))?
+        assert get_path_str(ev.doc, "ecs.version") == .Some("9.6.0")
+        assert get_path_str(ev.doc, "agent.type") == .Some("filebeat")
+        assert get_path_str(ev.doc, "event.module") == .Some("nginx")
+        assert get_path_str(ev.doc, "http.request.method") == .Some("GET")
+        assert get_path_str(ev.doc, "url.full").is_some()
+        assert get_path_str(ev.doc, "network.protocol") == .Some("http")
+        assert get_path_str(ev.doc, "network.community_id").is_some()
+        assert get_path(ev.doc, "related.ip").is_some()
+        assert get_path(ev.doc, "related.hosts").is_some()
+    }
+
+    let waf = events[0].doc
+    assert get_path_str(waf, "event.action") == .Some("waf_blocked")
+    assert get_path_str(waf, "event.outcome") == .Some("failure")
+    assert get_path_u64(waf, "http.response.status_code") == .Some(403)
+    assert get_path_str(waf, "url.full") == .Some("https://portal.corp.siphai.internal/api/v1/users?id=1' OR '1'='1")
+    assert get_path_str(waf, "user_agent.original") == .Some("sqlmap/1.7.11")
+
+    let proxy = events[1].doc
+    assert get_path_str(proxy, "event.action") == .Some("http_request")
+    assert get_path_str(proxy, "network.direction") == .Some("outbound")
+    assert get_path_str(proxy, "url.full") == .Some("http://evil.example/payload.ps1")
+    assert get_path_str(proxy, "user.name") == .Some("jdoe")
+    assert get_path(proxy, "related.user").is_some()
+
+    assert get_path_u64(events[2].doc, "http.response.status_code") == .Some(200)
+    assert get_path_u64(events[3].doc, "http.response.status_code") == .Some(404)
+}
+
+test "firewall generator produces valid allow and deny ECS events" {
+    let events = gen_firewall_events(.Some(43), ts_from_ms(1735689600000))
+    assert events.len() == 5
+
+    let deny_count: u64 = 0
+    let allow_count: u64 = 0
+
+    for i in 0..events.len() {
+        let ev = events[i]
+        assert ev.stream == FIREWALL_STREAM
+        validate_ecs_doc(ev.doc, .Some(ev.stream.clone()))?
+        assert get_path_str(ev.doc, "agent.type") == .Some("filebeat")
+        assert get_path_str(ev.doc, "event.module") == .Some("firewall")
+        assert get_path_str(ev.doc, "network.community_id").is_some()
+        assert get_path(ev.doc, "related.ip").is_some()
+        assert get_path(ev.doc, "related.hosts").is_some()
+
+        let sb = get_path_u64(ev.doc, "source.bytes") ?? 0
+        let db = get_path_u64(ev.doc, "destination.bytes") ?? 0
+        let nb = get_path_u64(ev.doc, "network.bytes") ?? 0
+        assert nb == sb + db
+
+        let sp = get_path_u64(ev.doc, "source.packets") ?? 0
+        let dp = get_path_u64(ev.doc, "destination.packets") ?? 0
+        let np = get_path_u64(ev.doc, "network.packets") ?? 0
+        assert np == sp + dp
+
+        let action = get_path_str(ev.doc, "event.action") ?? ""
+        if action == "deny" {
+            deny_count += 1
+            assert get_path_str(ev.doc, "event.outcome") == .Some("failure")
+        } else if action == "allow" {
+            allow_count += 1
+            assert get_path_str(ev.doc, "event.outcome") == .Some("success")
+        } else {
+            assert false
+        }
+    }
+
+    assert deny_count == 3
+    assert allow_count == 2
+    assert get_path_str(events[3].doc, "network.protocol") == .Some("http")
+    assert get_path_str(events[4].doc, "network.protocol") == .Some("pgsql")
+}
+
+test "vpn generator produces valid normal and anomalous ECS events" {
+    let events = gen_vpn_events(.Some(44), ts_from_ms(1735689600000))
+    assert events.len() == 2
+
+    for i in 0..events.len() {
+        let ev = events[i]
+        assert ev.stream == VPN_STREAM
+        validate_ecs_doc(ev.doc, .Some(ev.stream.clone()))?
+        assert get_path_str(ev.doc, "agent.type") == .Some("filebeat")
+        assert get_path_str(ev.doc, "event.module") == .Some("vpn")
+        assert get_path_str(ev.doc, "network.transport") == .Some("udp")
+        assert get_path_str(ev.doc, "network.protocol") == .Some("vpn")
+        assert get_path_str(ev.doc, "network.community_id").is_some()
+        assert get_path_u64(ev.doc, "destination.port") == .Some(1194)
+        assert get_path(ev.doc, "related.ip").is_some()
+        assert get_path(ev.doc, "related.user").is_some()
+        assert get_path(ev.doc, "related.hosts").is_some()
+    }
+
+    let ok_ev = events[0].doc
+    assert get_path_str(ok_ev, "event.action") == .Some("vpn_connect")
+    assert get_path_str(ok_ev, "event.outcome") == .Some("success")
+    assert get_path_str(ok_ev, "user.name") == .Some("asmith")
+    assert get_path_str(ok_ev, "source.ip") == .Some("192.0.2.45")
+
+    let fail_ev = events[1].doc
+    assert get_path_str(fail_ev, "event.action") == .Some("vpn_auth_failed")
+    assert get_path_str(fail_ev, "event.outcome") == .Some("failure")
+    assert get_path_str(fail_ev, "user.name") == .Some("jdoe")
+    assert get_path_str(fail_ev, "source.ip") == .Some(SSH_SRC_IP)
+    assert get_path_str(fail_ev, "source.geo.country_iso_code") == .Some("RU")
+    assert get_path_str(fail_ev, "source.geo.city_name") == .Some("Moscow")
+}
