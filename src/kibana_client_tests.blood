@@ -1,0 +1,46 @@
+namespace siphai_log_streamer
+
+test "detection_rules contains expected MITRE rules" {
+    let rules = detection_rules()
+    assert rules.len() == 3
+    assert get_path_str(rules[0], "rule_id") == .Some("siphai-ssh-bruteforce")
+    assert get_path_str(rules[1], "rule_id") == .Some("siphai-encoded-powershell")
+    assert get_path_str(rules[2], "rule_id") == .Some("siphai-c2-beacon")
+}
+
+test "provision_rules creates missing rules via stub" {
+    let cfg = default_config()
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/detection_engine/rules", 404, "{}")
+        http.ClientStubCtrl.on_post("/api/detection_engine/rules", 200, "{}")
+        let res = provision_rules(cfg)?
+        assert res.len() == 3
+        assert res[0] == "created siphai-ssh-bruteforce"
+        assert res[1] == "created siphai-encoded-powershell"
+        assert res[2] == "created siphai-c2-beacon"
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs[0].headers.get("kbn-xsrf") == .Some("true")
+    }
+}
+
+test "provision_rules updates existing rules via stub" {
+    let cfg = default_config()
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/detection_engine/rules", 200, "{}")
+        http.ClientStubCtrl.on_put("/api/detection_engine/rules", 200, "{}")
+        let res = provision_rules(cfg)?
+        assert res.len() == 3
+        assert res[0] == "updated siphai-ssh-bruteforce"
+        assert res[1] == "updated siphai-encoded-powershell"
+        assert res[2] == "updated siphai-c2-beacon"
+    }
+}
+
+test "install_prebuilt returns status message" {
+    let cfg = default_config()
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_put("/api/detection_engine/rules/prepackaged", 200, "{}")
+        let msg = install_prebuilt(cfg)?
+        assert msg == "prebuilt install: 200"
+    }
+}

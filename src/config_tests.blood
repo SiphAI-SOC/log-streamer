@@ -1,0 +1,36 @@
+namespace siphai_log_streamer
+
+test "strip_trailing_slash and parse_verify_tls" {
+    assert strip_trailing_slash("http://localhost:9200///") == "http://localhost:9200"
+    assert strip_trailing_slash("http://localhost:9200") == "http://localhost:9200"
+    assert parse_verify_tls("true")
+    assert parse_verify_tls("1")
+    assert parse_verify_tls("YES")
+    assert !parse_verify_tls("false")
+    assert !parse_verify_tls("")
+}
+
+test "config_from_snapshot and auth_header" {
+    let text = "ES_URL=http://es.local:9200/\nKIBANA_URL=http://kibana.local:5601/\nES_API_KEY=\nES_USERNAME=elastic\nES_PASSWORD=secret\nVERIFY_TLS=yes\n"
+    let snap = config.parse_dotenv_config(text, ".env")?
+    let cfg = config_from_snapshot(snap)
+    assert cfg.es_url == "http://es.local:9200"
+    assert cfg.kibana_url == "http://kibana.local:5601"
+    assert cfg.es_api_key.is_none()
+    assert cfg.es_username == .Some("elastic")
+    assert cfg.es_password == .Some("secret")
+    assert cfg.verify_tls
+
+    let ah = auth_header(cfg) ?? ""
+    assert ah.starts_with("Basic ")
+
+    let key_cfg = AppConfig {
+        es_url: cfg.es_url,
+        kibana_url: cfg.kibana_url,
+        es_api_key: .Some("my-api-key"),
+        es_username: .Some("elastic"),
+        es_password: .Some("secret"),
+        verify_tls: false,
+    }
+    assert auth_header(key_cfg) == .Some("ApiKey my-api-key")
+}

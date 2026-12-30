@@ -1,0 +1,211 @@
+namespace siphai_log_streamer
+
+fn build_mitre_threat(
+    tactic_id: str,
+    tactic_name: str,
+    tactic_ref: str,
+    tech_id: str,
+    tech_name: str,
+    tech_ref: str,
+) -> std.json.Value {
+    let tactic = obj()
+    tactic.str_field("id", tactic_id)
+    tactic.str_field("name", tactic_name)
+    tactic.str_field("reference", tactic_ref)
+
+    let tech = obj()
+    tech.str_field("id", tech_id)
+    tech.str_field("name", tech_name)
+    tech.str_field("reference", tech_ref)
+
+    let techs: Vec<std.json.Value> = []
+    techs.push(tech.build())
+
+    let entry = obj()
+    entry.str_field("framework", "MITRE ATT&CK")
+    entry.val_field("tactic", tactic.build())
+    entry.val_field("technique", list_val(move techs))
+
+    let entries: Vec<std.json.Value> = []
+    entries.push(entry.build())
+    list_val(move entries)
+}
+
+/// Returns the 3 Elastic Security detection rules matching the synthetic attack scenarios.
+pub fn detection_rules() -> Vec<std.json.Value> {
+    let rules: Vec<std.json.Value> = []
+
+    let r1 = obj()
+    r1.str_field("rule_id", "siphai-ssh-bruteforce")
+    r1.str_field("name", "Siphai: SSH Brute Force (T1110)")
+    r1.str_field("description", "Detects repeated failed SSH logins followed by success.")
+    r1.str_field("type", "query")
+    r1.str_field("language", "kuery")
+    r1.str_field("query", "event.category: \"authentication\" and event.action: \"ssh_login\" and event.outcome: \"failure\"")
+    r1.str_list_field("index", [AUTH_STREAM])
+    r1.str_field("severity", "high")
+    r1.u64_field("risk_score", 73)
+    r1.bool_field("enabled", true)
+    r1.str_field("interval", "1m")
+    r1.str_field("from", "now-6m")
+    r1.val_field(
+        "threat",
+        build_mitre_threat(
+            "TA0006",
+            "Credential Access",
+            "https://attack.mitre.org/tactics/TA0006/",
+            "T1110",
+            "Brute Force",
+            "https://attack.mitre.org/techniques/T1110/",
+        ),
+    )
+    rules.push(r1.build())
+
+    let r2 = obj()
+    r2.str_field("rule_id", "siphai-encoded-powershell")
+    r2.str_field("name", "Siphai: Encoded PowerShell / Suspicious Shell (T1059)")
+    r2.str_field("description", "Detects encoded powershell or curl|sh execution.")
+    r2.str_field("type", "query")
+    r2.str_field("language", "kuery")
+    r2.str_field("query", "process.command_line: (*enc* or *curl*|*sh*)")
+    r2.str_list_field("index", [PROC_STREAM])
+    r2.str_field("severity", "high")
+    r2.u64_field("risk_score", 70)
+    r2.bool_field("enabled", true)
+    r2.str_field("interval", "1m")
+    r2.str_field("from", "now-6m")
+    r2.val_field(
+        "threat",
+        build_mitre_threat(
+            "TA0002",
+            "Execution",
+            "https://attack.mitre.org/tactics/TA0002/",
+            "T1059",
+            "Command and Scripting Interpreter",
+            "https://attack.mitre.org/techniques/T1059/",
+        ),
+    )
+    rules.push(r2.build())
+
+    let r3 = obj()
+    r3.str_field("rule_id", "siphai-c2-beacon")
+    r3.str_field("name", "Siphai: Suspicious Outbound C2 Beacon (T1071)")
+    r3.str_field("description", "Detects outbound connections to unusual ports.")
+    r3.str_field("type", "query")
+    r3.str_field("language", "kuery")
+    r3.str_field("query", "network.direction: \"outbound\" and destination.port: (4444 or 8443)")
+    r3.str_list_field("index", [NET_STREAM])
+    r3.str_field("severity", "medium")
+    r3.u64_field("risk_score", 60)
+    r3.bool_field("enabled", true)
+    r3.str_field("interval", "1m")
+    r3.str_field("from", "now-6m")
+    r3.val_field(
+        "threat",
+        build_mitre_threat(
+            "TA0011",
+            "Command and Control",
+            "https://attack.mitre.org/tactics/TA0011/",
+            "T1071",
+            "Application Layer Protocol",
+            "https://attack.mitre.org/techniques/T1071/",
+        ),
+    )
+    rules.push(r3.build())
+
+    rules
+}
+
+fn with_kibana_headers(move req: http.ClientRequest, cfg: AppConfig) -> http.ClientRequest fails { ClientOpError } {
+    let r1 = req.with_header("kbn-xsrf", "true") catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail ClientOpError { message: "invalid kbn-xsrf header" }
+    }
+    let r2 = r1.with_header("Content-Type", "application/json") catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail ClientOpError { message: "invalid Content-Type header" }
+    }
+    match auth_header(cfg) {
+        .Some(val) => {
+            let headers = r2.headers
+            headers.set("Authorization", val) catch {
+                http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => ()
+            }
+            r2.headers = headers
+            r2
+        }
+        .None => r2
+    }
+}
+
+fn rule_exists(cfg: AppConfig, rule_id: str) -> bool needs { http.Client } fails { ClientOpError } {
+    let url = "${cfg.kibana_url}/api/detection_engine/rules?rule_id=${rule_id}"
+    let req = with_kibana_headers(http.ClientRequest.get(url), cfg)?
+    let resp = http.Client.execute(req) catch {
+        http.ClientError.Request { .. } => fail ClientOpError { message: "get rule failed for ${rule_id}" }
+        http.ClientError.Response { status, .. } => fail ClientOpError { message: "get rule failed ${status}" }
+    }
+    if resp.status == 200 {
+        return true
+    }
+    if resp.status == 404 {
+        return false
+    }
+    if resp.status >= 400 {
+        let body = resp_text(resp.body)
+        fail ClientOpError { message: "get rule failed ${resp.status}: ${truncate_str(body, 300)}" }
+    }
+    false
+}
+
+/// Idempotently creates or updates all Siphai detection rules in Kibana.
+pub fn provision_rules(cfg: AppConfig) -> Vec<str> needs { http.Client } fails { ClientOpError } {
+    let rules = detection_rules()
+    let results: Vec<str> = []
+    let url = "${cfg.kibana_url}/api/detection_engine/rules"
+
+    for i in 0..rules.len() {
+        let rule = rules[i]
+        let rid = get_path_str(rule, "rule_id") ?? ""
+        let payload = rule.encode()
+        if rule_exists(cfg, rid)? {
+            let r0 = with_kibana_headers(http.ClientRequest.put(url), cfg)?
+            let req = r0.with_json_body(payload)
+            let resp = http.Client.execute(req) catch {
+                http.ClientError.Request { .. } => fail ClientOpError { message: "update rule ${rid} request failed" }
+                http.ClientError.Response { status, .. } => fail ClientOpError { message: "update rule ${rid} failed ${status}" }
+            }
+            if resp.status >= 400 {
+                let body = resp_text(resp.body)
+                fail ClientOpError { message: "update rule ${rid} failed ${resp.status}: ${truncate_str(body, 300)}" }
+            }
+            results.push("updated ${rid}")
+        } else {
+            let r0 = with_kibana_headers(http.ClientRequest.post(url), cfg)?
+            let req = r0.with_json_body(payload)
+            let resp = http.Client.execute(req) catch {
+                http.ClientError.Request { .. } => fail ClientOpError { message: "create rule ${rid} request failed" }
+                http.ClientError.Response { status, .. } => fail ClientOpError { message: "create rule ${rid} failed ${status}" }
+            }
+            if resp.status >= 400 {
+                let body = resp_text(resp.body)
+                fail ClientOpError { message: "create rule ${rid} failed ${resp.status}: ${truncate_str(body, 300)}" }
+            }
+            results.push("created ${rid}")
+        }
+    }
+    results
+}
+
+/// Installs Elastic Security prebuilt detection rules via Kibana.
+pub fn install_prebuilt(cfg: AppConfig) -> str needs { http.Client } fails { ClientOpError } {
+    let url = "${cfg.kibana_url}/api/detection_engine/rules/prepackaged"
+    let req = with_kibana_headers(http.ClientRequest.put(url), cfg)?
+    let resp = http.Client.execute(req) catch {
+        http.ClientError.Request { .. } => fail ClientOpError { message: "install prebuilt request failed" }
+        http.ClientError.Response { status, .. } => fail ClientOpError { message: "install prebuilt failed ${status}" }
+    }
+    if resp.status >= 400 {
+        let body = resp_text(resp.body)
+        fail ClientOpError { message: "install prebuilt failed ${resp.status}: ${truncate_str(body, 300)}" }
+    }
+    "prebuilt install: ${resp.status}"
+}

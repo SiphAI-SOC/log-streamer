@@ -1,0 +1,125 @@
+namespace siphai_log_streamer
+
+test "all generators match detection rules" {
+    let base_ts = ts_from_ms(1735689600000)
+    let items: Vec<StreamEvent> = []
+    let ssh = gen_ssh_bruteforce(12, .Some(7), base_ts)
+    for i in 0..ssh.len() {
+        items.push(ssh[i].clone())
+    }
+    let ps = gen_powershell(.Some(11), base_ts)
+    for i in 0..ps.len() {
+        items.push(ps[i].clone())
+    }
+    let c2 = gen_c2_beacon(6, .Some(19), base_ts)
+    for i in 0..c2.len() {
+        items.push(c2[i].clone())
+    }
+    let base = gen_baseline(100, .Some(123), base_ts)
+    for i in 0..base.len() {
+        items.push(base[i].clone())
+    }
+
+    for i in 0..items.len() {
+        validate_ecs_doc(items[i].doc, .Some(items[i].stream.clone()))?
+    }
+
+    let rules = detection_rules()
+    assert rules.len() == 3
+
+    let ssh_matches: u64 = 0
+    let enc_matches: u64 = 0
+    let curl_sh_matches: u64 = 0
+    let c2_matches: u64 = 0
+
+    for i in 0..items.len() {
+        let ev = items[i]
+        if ev.stream == AUTH_STREAM {
+            if get_path_str(ev.doc, "event.action") == .Some("ssh_login")
+                && get_path_str(ev.doc, "event.outcome") == .Some("failure") {
+                ssh_matches += 1
+            }
+        } else if ev.stream == PROC_STREAM {
+            let cmd = std.text.ascii_lower_str(get_path_str(ev.doc, "process.command_line") ?? "")
+            if cmd.contains("enc") {
+                enc_matches += 1
+            }
+            if cmd.contains("curl") && cmd.contains("|") && cmd.contains("sh") {
+                curl_sh_matches += 1
+            }
+        } else if ev.stream == NET_STREAM {
+            let dir = get_path_str(ev.doc, "network.direction") ?? ""
+            let dport = get_path_u64(ev.doc, "destination.port") ?? 0
+            if dir == "outbound" && (dport == 4444 || dport == 8443) {
+                c2_matches += 1
+            }
+        }
+    }
+
+    assert ssh_matches >= 12
+    assert enc_matches >= 1
+    assert curl_sh_matches >= 1
+    assert c2_matches >= 6
+}
+
+test "bulk_ingest sends valid NDJSON using stub transport" {
+    let base_ts = ts_from_ms(1735689600000)
+    let items: Vec<StreamEvent> = []
+    let ssh = gen_ssh_bruteforce(2, .Some(1), base_ts)
+    for i in 0..ssh.len() {
+        items.push(ssh[i].clone())
+    }
+    let ps = gen_powershell(.Some(2), base_ts)
+    for i in 0..ps.len() {
+        items.push(ps[i].clone())
+    }
+    let c2 = gen_c2_beacon(2, .Some(3), base_ts)
+    for i in 0..c2.len() {
+        items.push(c2[i].clone())
+    }
+
+    let cfg = default_config()
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/_bulk", 200, "{\"took\":7,\"errors\":false,\"items\":[]}")
+        let res = bulk_ingest(cfg, items.view_of())?
+        assert res.ingested == items.len()
+        assert res.took == .Some(7)
+        assert http.ClientStubCtrl.request_count() == 1
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs[0].method == http.Method.Post
+        assert reqs[0].url == "http://localhost:9200/_bulk"
+        assert reqs[0].headers.get("content-type") == .Some("application/x-ndjson")
+    }
+}
+
+test "bulk_ingest fails on HTTP error and item error" {
+    let base_ts = ts_from_ms(1735689600000)
+    let items = gen_powershell(.Some(5), base_ts)
+    let cfg = default_config()
+
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/_bulk", 500, "internal error")
+        let r: Option<BulkResult> = try bulk_ingest(cfg, items.view_of())
+        assert r.is_none()
+    }
+
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/_bulk", 200, "{\"took\":2,\"errors\":true,\"items\":[{\"create\":{\"error\":{\"type\":\"mapper_parsing_exception\"}}}]}")
+        let r: Option<BulkResult> = try bulk_ingest(cfg, items.view_of())
+        assert r.is_none()
+    }
+}
+
+test "poll_alerts_once parses object and integer hits.total" {
+    let cfg = default_config()
+
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/.alerts-security.alerts-default/_search", 200, "{\"hits\":{\"total\":{\"value\":3}}}")
+        assert poll_alerts_once(cfg)
+    }
+
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/.alerts-security.alerts-default/_search", 200, "{\"hits\":{\"total\":0}}")
+        assert !poll_alerts_once(cfg)
+    }
+}

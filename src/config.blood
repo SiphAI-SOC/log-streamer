@@ -1,0 +1,114 @@
+namespace siphai_log_streamer
+
+/// Runtime configuration loaded from `.env` (optional) and environment variables.
+@derive(std.Eq, std.Show)
+pub struct AppConfig {
+    pub es_url: str,
+    pub kibana_url: str,
+    pub es_api_key: Option<str>,
+    pub es_username: Option<str>,
+    pub es_password: Option<str>,
+    pub verify_tls: bool,
+}
+
+/// Strips trailing `/` characters from a URL string.
+pub fn strip_trailing_slash(url: str) -> str {
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == '/' {
+        end -= 1
+    }
+    url[0..end].clone()
+}
+
+/// Parses a boolean string matching Python's `("1", "true", "yes")` check (case-insensitive).
+pub fn parse_verify_tls(raw: str) -> bool {
+    let lower = std.text.ascii_lower_str(raw.trim())
+    lower == "1" || lower == "true" || lower == "yes"
+}
+
+fn non_empty_opt(s: Option<view str>) -> Option<str> {
+    match s {
+        .Some(v) => {
+            let owned = v.to_owned().trim()
+            if owned.is_empty() { .None } else { .Some(owned) }
+        }
+        .None => .None
+    }
+}
+
+/// Builds an `AppConfig` from a `config.Snapshot`.
+pub fn config_from_snapshot(snap: config.Snapshot) -> AppConfig {
+    let es_raw = non_empty_opt(snap.get_str("ES_URL")) ?? "http://localhost:9200"
+    let kibana_raw = non_empty_opt(snap.get_str("KIBANA_URL")) ?? "http://localhost:5601"
+    let api_key = non_empty_opt(snap.get_str("ES_API_KEY"))
+    let username = non_empty_opt(snap.get_str("ES_USERNAME"))
+    let password: Option<str> = match snap.get_str("ES_PASSWORD") {
+        .Some(v) => .Some(v.to_owned())
+        .None => .None
+    }
+    let verify_raw = non_empty_opt(snap.get_str("VERIFY_TLS")) ?? "false"
+
+    AppConfig {
+        es_url: strip_trailing_slash(es_raw),
+        kibana_url: strip_trailing_slash(kibana_raw),
+        es_api_key: api_key,
+        es_username: username,
+        es_password: password,
+        verify_tls: parse_verify_tls(verify_raw),
+    }
+}
+
+/// Default local Elastic configuration matching `.env.example`.
+pub fn default_config() -> AppConfig {
+    AppConfig {
+        es_url: "http://localhost:9200",
+        kibana_url: "http://localhost:5601",
+        es_api_key: .None,
+        es_username: .None,
+        es_password: .None,
+        verify_tls: false,
+    }
+}
+
+/// Loads configuration from optional `.env` file overridden by process environment variables.
+pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
+    let keys: [str; 6] = [
+        "ES_URL",
+        "KIBANA_URL",
+        "ES_API_KEY",
+        "ES_USERNAME",
+        "ES_PASSWORD",
+        "VERIFY_TLS",
+    ]
+    let loader = config.Loader.new()
+    let loader2 = loader.with_dotenv_file(".env", true)
+    let loader3 = loader2.with_env_keys(keys)
+    match try loader3.finish() {
+        .Ok(snap) => config_from_snapshot(snap)
+        .Err(_) => default_config()
+    }
+}
+
+/// Returns the HTTP `Authorization` header value for `cfg`, if credentials are configured.
+pub fn auth_header(cfg: AppConfig) -> Option<str> {
+    match cfg.es_api_key {
+        .Some(key) => {
+            if !key.is_empty() {
+                return .Some("ApiKey ${key}")
+            }
+        }
+        .None => ()
+    }
+    match cfg.es_username {
+        .Some(user) => {
+            if !user.is_empty() {
+                let pass = cfg.es_password ?? ""
+                let raw = std.bytes.of_str("${user}:${pass}")
+                let encoded = std.enc.base64_str(raw.view_of(), .Standard)
+                return .Some("Basic ${encoded}")
+            }
+        }
+        .None => ()
+    }
+    .None
+}

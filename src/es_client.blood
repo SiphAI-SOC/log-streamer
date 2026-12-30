@@ -1,0 +1,179 @@
+namespace siphai_log_streamer
+
+/// Result returned by a successful Elasticsearch `_bulk` ingestion call.
+@derive(std.Eq, std.Show)
+pub struct BulkResult {
+    pub ingested: u64,
+    pub took: Option<u64>,
+}
+
+/// Error returned by Elasticsearch or Kibana HTTP operations.
+@derive(std.Eq, std.Show)
+pub struct ClientOpError {
+    pub message: str,
+}
+
+fn resp_text(body: Vec<u8>) -> str {
+    std.text.from_utf8_slice(body.view_of()) catch {
+        std.Malformed { .. } => ""
+    }
+}
+
+fn truncate_str(s: str, max_len: u64) -> str {
+    if s.len() <= max_len {
+        s.clone()
+    } else {
+        s[0..max_len].clone()
+    }
+}
+
+fn apply_auth_header(move req: http.ClientRequest, cfg: AppConfig) -> http.ClientRequest {
+    match auth_header(cfg) {
+        .Some(val) => {
+            let headers = req.headers
+            headers.set("Authorization", val) catch {
+                http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => ()
+            }
+            req.headers = headers
+            req
+        }
+        .None => req
+    }
+}
+
+/// Validates every event against ECS 9.6.0 and encodes the Elasticsearch `_bulk` NDJSON payload.
+pub fn build_bulk_ndjson(items: [StreamEvent]) -> str fails { ValidationError } {
+    for i in 0..items.len() {
+        validate_ecs_doc(items[i].doc, .Some(items[i].stream.clone()))?
+    }
+    let out = ""
+    for i in 0..items.len() {
+        let action_b = obj()
+        let create_b = obj()
+        create_b.str_field("_index", items[i].stream)
+        action_b.val_field("create", create_b.build())
+        out.push(action_b.build().encode())
+        out.push("\n")
+        out.push(items[i].doc.encode())
+        out.push("\n")
+    }
+    out
+}
+
+/// Validates and sends `items` to Elasticsearch `POST /_bulk` as `application/x-ndjson`.
+pub fn bulk_ingest(
+    cfg: AppConfig,
+    items: [StreamEvent],
+) -> BulkResult needs { http.Client } fails { ValidationError, ClientOpError } {
+    let payload = build_bulk_ndjson(items)?
+    let url = "${cfg.es_url}/_bulk"
+    let r0 = http.ClientRequest.post(url)
+    let r1 = apply_auth_header(move r0, cfg)
+    let r2 = r1.with_header("Content-Type", "application/x-ndjson") catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail ClientOpError { message: "invalid Content-Type header" }
+    }
+    let req = r2.with_text_body(payload)
+
+    let resp = http.Client.execute(req) catch {
+        http.ClientError.Request { .. } => fail ClientOpError { message: "bulk request failed for ${url}" }
+        http.ClientError.Response { status, .. } => fail ClientOpError { message: "bulk failed ${status}" }
+    }
+    let body_text = resp_text(resp.body)
+    if resp.status >= 400 {
+        fail ClientOpError { message: "bulk failed ${resp.status}: ${truncate_str(body_text, 500)}" }
+    }
+
+    let parsed = std.json.Value.parse(body_text) catch {
+        std.json.Bad { .. } => fail ClientOpError { message: "bulk response was not valid JSON" }
+    }
+
+    let item_errors: Vec<str> = []
+    match parsed.get_view("items") {
+        .Some(arr) => {
+            match arr {
+                .List { items: res_items } => {
+                    for i in 0..res_items.len() {
+                        match res_items[i] {
+                            .Object { keys, values } => {
+                                let _ = keys
+                                for j in 0..values.len() {
+                                    match values[j].get_view("error") {
+                                        .Some(err_v) => item_errors.push(err_v.encode())
+                                        .None => ()
+                                    }
+                                }
+                            }
+                            _ => ()
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+        .None => ()
+    }
+    if item_errors.len() > 0 {
+        let preview = if item_errors.len() > 3 {
+            let short: Vec<str> = [item_errors[0].clone(), item_errors[1].clone(), item_errors[2].clone()]
+            std.text.join(short, ", ")
+        } else {
+            std.text.join(item_errors, ", ")
+        }
+        fail ClientOpError { message: "bulk item errors: ${preview}" }
+    }
+
+    BulkResult {
+        ingested: items.len(),
+        took: get_path_u64(parsed, "took"),
+    }
+}
+
+/// Checks once whether `.alerts-security.alerts-default` contains at least one alert document.
+pub fn poll_alerts_once(cfg: AppConfig) -> bool needs { http.Client } {
+    let url = "${cfg.es_url}/.alerts-security.alerts-default/_search"
+    let r0 = http.ClientRequest.post(url)
+    let r1 = apply_auth_header(move r0, cfg)
+    let req = r1.with_json_body("{\"query\":{\"match_all\":{}},\"size\":1}")
+
+    let resp = match try http.Client.execute(req) {
+        .Ok(r) => r
+        .Err(_) => return false
+    }
+    if resp.status != 200 {
+        return false
+    }
+    let body_text = resp_text(resp.body)
+    let parsed = match try std.json.Value.parse(body_text) {
+        .Ok(v) => v
+        .Err(_) => return false
+    }
+    match get_path(parsed, "hits.total") {
+        .Some(total_v) => {
+            match total_v.as_u64() {
+                .Some(n) => n > 0
+                .None => {
+                    match get_path_u64(total_v, "value") {
+                        .Some(n) => n > 0
+                        .None => false
+                    }
+                }
+            }
+        }
+        .None => false
+    }
+}
+
+/// Polls `.alerts-security.alerts-default` every 5 seconds until an alert is found or `timeout_secs` elapses.
+pub fn poll_alerts(cfg: AppConfig, timeout_secs: u64 = 90) -> bool needs { http.Client, std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    let timeout_ms = timeout_secs * 1000
+    loop {
+        if poll_alerts_once(cfg) {
+            return true
+        }
+        if timer.elapsed_ms() >= timeout_ms {
+            return false
+        }
+        std.time.sleep(std.time.seconds(5))
+    }
+}
