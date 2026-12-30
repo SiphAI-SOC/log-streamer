@@ -1,0 +1,174 @@
+namespace siphai_log_streamer
+
+/// Mutable builder for constructing `std.json.Value.Object` values with preserved field order.
+pub struct ObjBuilder {
+    priv keys: Vec<str>,
+    priv values: Vec<std.json.Value>,
+}
+
+pub fn obj() -> ObjBuilder {
+    ObjBuilder { keys: [], values: [] }
+}
+
+pub fn ObjBuilder.str_field(mut b: ObjBuilder, key: str, value: str) {
+    b.keys.push(key.clone())
+    b.values.push(.Str { value: value.clone() })
+}
+
+pub fn ObjBuilder.u64_field(mut b: ObjBuilder, key: str, value: u64) {
+    b.keys.push(key.clone())
+    b.values.push(std.json.Value.from_u64(value))
+}
+
+pub fn ObjBuilder.i64_field(mut b: ObjBuilder, key: str, value: i64) {
+    b.keys.push(key.clone())
+    b.values.push(std.json.Value.from_i64(value))
+}
+
+pub fn ObjBuilder.f64_field(mut b: ObjBuilder, key: str, value: f64) {
+    b.keys.push(key.clone())
+    b.values.push(std.json.Value.from_f64(value))
+}
+
+pub fn ObjBuilder.bool_field(mut b: ObjBuilder, key: str, value: bool) {
+    b.keys.push(key.clone())
+    b.values.push(.Bool { value: value })
+}
+
+pub fn ObjBuilder.null_field(mut b: ObjBuilder, key: str) {
+    b.keys.push(key.clone())
+    b.values.push(.Null)
+}
+
+pub fn ObjBuilder.val_field(mut b: ObjBuilder, key: str, move value: std.json.Value) {
+    b.keys.push(key.clone())
+    b.values.push(move value)
+}
+
+pub fn ObjBuilder.str_list_field(mut b: ObjBuilder, key: str, items: [str]) {
+    let vals: Vec<std.json.Value> = Vec.with_capacity(items.len())
+    for i in 0..items.len() {
+        vals.push(.Str { value: items[i].clone() })
+    }
+    b.keys.push(key.clone())
+    b.values.push(list_val(move vals))
+}
+
+pub fn ObjBuilder.build(move b: ObjBuilder) -> std.json.Value {
+    let k = match move b.keys { Vec { items } => items }
+    let v = match move b.values { Vec { items } => items }
+    .Object { keys: k, values: v }
+}
+
+pub fn str_val(s: str) -> std.json.Value {
+    .Str { value: s.clone() }
+}
+
+pub fn list_val(move items: Vec<std.json.Value>) -> std.json.Value {
+    let raw = match move items { Vec { items } => items }
+    .List { items: raw }
+}
+
+pub fn str_list_val(items: [str]) -> std.json.Value {
+    let vals: Vec<std.json.Value> = Vec.with_capacity(items.len())
+    for i in 0..items.len() {
+        vals.push(.Str { value: items[i].clone() })
+    }
+    let raw = match move vals { Vec { items } => items }
+    .List { items: raw }
+}
+
+pub fn list_from_vec_str(items: Vec<str>) -> std.json.Value {
+    str_list_val(items.view_of())
+}
+
+/// Navigates a dot-separated path (e.g. `"host.os.type"`) inside a JSON value.
+pub fn get_path(doc: std.json.Value, path: str) -> Option<view std.json.Value> from { doc } {
+    let parts = path.split(".")
+    if parts.len() == 0 {
+        return .None
+    }
+    let cur: view std.json.Value = doc
+    for i in 0..parts.len() {
+        match cur.get_view(parts[i]) {
+            .Some(next) => cur = next
+            .None => return .None
+        }
+    }
+    .Some(cur)
+}
+
+/// Convenience helper returning an owned string at a dot-separated path.
+pub fn get_path_str(doc: std.json.Value, path: str) -> Option<str> {
+    match get_path(doc, path) {
+        .Some(v) => v.as_str()
+        .None => .None
+    }
+}
+
+/// Convenience helper returning a `u64` at a dot-separated path.
+pub fn get_path_u64(doc: std.json.Value, path: str) -> Option<u64> {
+    match get_path(doc, path) {
+        .Some(v) => v.as_u64()
+        .None => .None
+    }
+}
+
+/// Convenience helper returning a `bool` at a dot-separated path.
+pub fn get_path_bool(doc: std.json.Value, path: str) -> Option<bool> {
+    match get_path(doc, path) {
+        .Some(v) => v.as_bool()
+        .None => .None
+    }
+}
+
+/// Copies all key/value pairs from `src` into `dst` (replacing existing keys in place).
+pub fn merge_obj(dst: std.json.Value, src: std.json.Value) -> std.json.Value {
+    let out = obj()
+    match dst {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let k = keys[i]
+                let v = values[i].clone()
+                match src.get_view(k) {
+                    .Some(_) => ()
+                    .None => out.val_field(k, move v)
+                }
+            }
+        }
+        _ => ()
+    }
+    match src {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let k = keys[i]
+                let v = values[i].clone()
+                out.val_field(k, move v)
+            }
+        }
+        _ => ()
+    }
+    out.build()
+}
+
+/// Returns a new object with `key` set to `value` (replaces if already present).
+pub fn set_field(doc: std.json.Value, key: str, move value: std.json.Value) -> std.json.Value {
+    let extra = obj()
+    extra.val_field(key, move value)
+    merge_obj(doc, extra.build())
+}
+
+/// Returns true if a JSON value is null, empty string, or empty list.
+pub fn is_blank_value(v: std.json.Value) -> bool {
+    match v {
+        .Null => true
+        .Str { value } => value.is_empty()
+        .List { items } => items.len() == 0
+        _ => false
+    }
+}
+
+/// Checks if a JSON object contains `key`.
+pub fn has_key(v: std.json.Value, key: str) -> bool {
+    v.get_view(key).is_some()
+}

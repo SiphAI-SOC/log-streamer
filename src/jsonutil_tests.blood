@@ -1,0 +1,30 @@
+namespace siphai_log_streamer
+
+test "obj builder and get_path" {
+    let inner = obj()
+    inner.str_field("type", "linux")
+    inner.u64_field("code", 42)
+    let outer = obj()
+    outer.val_field("os", inner.build())
+    outer.str_list_field("tags", ["a", "b"])
+    let doc = outer.build()
+
+    assert get_path(doc, "os.type").is_some()
+    assert get_path_str(doc, "os.type") == .Some("linux")
+    assert get_path_u64(doc, "os.code") == .Some(42)
+    assert get_path(doc, "os.missing").is_none()
+
+    let encoded = doc.encode()
+    assert encoded == "{\"os\":{\"type\":\"linux\",\"code\":42},\"tags\":[\"a\",\"b\"]}"
+}
+
+test "merge_obj and set_field" {
+    let a = obj()
+    a.str_field("x", "old")
+    a.str_field("y", "keep")
+    let base = a.build()
+
+    let updated = set_field(base, "x", str_val("new"))
+    assert get_path_str(updated, "x") == .Some("new")
+    assert get_path_str(updated, "y") == .Some("keep")
+}

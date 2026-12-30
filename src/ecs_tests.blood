@@ -1,0 +1,47 @@
+namespace siphai_log_streamer
+
+test "format_ts and format_syslog_ts" {
+    let ts = ts_from_ms(1735689605123)
+    assert format_ts(ts) == "2025-01-01T00:00:05.123Z"
+    assert format_syslog_ts(ts) == "Jan  1 00:00:05"
+}
+
+test "parse_data_stream valid and invalid" {
+    let ds = parse_data_stream("logs-system.auth-default")?
+    assert ds.stream_type == "logs"
+    assert ds.dataset == "system.auth"
+    assert ds.stream_ns == "default"
+    assert format_data_stream(ds) == "logs-system.auth-default"
+
+    let bad = try parse_data_stream("logs-onlytwo")
+    assert bad.is_err()
+}
+
+test "community_id_v1 matches canonical ordering" {
+    let a = community_id_v1("10.0.10.15", "203.0.113.77", "tcp", 51234, 4444)?
+    let b = community_id_v1("203.0.113.77", "10.0.10.15", "tcp", 4444, 51234)?
+    assert a == b
+    assert a.starts_with("1:")
+}
+
+test "deterministic_hashes and make_entity_id" {
+    let h = deterministic_hashes("abc")
+    assert get_path_str(h, "md5") == .Some("900150983cd24fb0d6963f7d28e17f72")
+    assert get_path_str(h, "sha1") == .Some("a9993e364706816aba3e25717850c26c9cd0d89d")
+    assert get_path_str(h, "sha256") == .Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+    let eid = make_entity_id("abc")
+    assert eid == "BA7816BF8F01CFEA"
+    assert eid.len() == 16
+}
+
+test "uuid_v4 format" {
+    let rng = std.rand.seeded(42)
+    let id = uuid_v4(mut rng)
+    assert id.len() == 36
+    assert id.byte(8) == '-'
+    assert id.byte(13) == '-'
+    assert id.byte(14) == '4'
+    assert id.byte(18) == '-'
+    assert id.byte(23) == '-'
+}

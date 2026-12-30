@@ -1,0 +1,515 @@
+namespace siphai_log_streamer
+
+pub const ECS_VERSION: str = "9.6.0"
+
+/// Parsed Elastic data stream identifier (`<type>-<dataset>-<namespace>`).
+@derive(std.Eq, std.Show)
+pub struct DataStream {
+    pub stream_type: str,
+    pub dataset: str,
+    pub stream_ns: str,
+}
+
+/// A synthetic ECS event paired with its target Elastic data stream name.
+@derive(std.Eq)
+pub struct StreamEvent {
+    pub stream: str,
+    pub doc: std.json.Value,
+}
+
+/// Current wall-clock UTC timestamp.
+pub fn now_utc() -> std.time.Timestamp needs { std.sys.Clock } {
+    std.time.Timestamp { ns: std.time.wall_ns() }
+}
+
+/// Creates a `Timestamp` from Unix epoch milliseconds.
+pub fn ts_from_ms(ms: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: ms * 1000000 }
+}
+
+/// Adds `ms` milliseconds to `ts`.
+pub fn ts_add_ms(ts: std.time.Timestamp, ms: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: ts.ns + ms * 1000000 }
+}
+
+/// Returns the timestamp in nanoseconds since Unix epoch.
+pub fn ts_ns(ts: std.time.Timestamp) -> i64 {
+    ts.ns
+}
+
+fn push_pad2(mut out: str, n: u64) {
+    if n < 10 {
+        out.push("0")
+    }
+    std.text.push_u64(mut out, n)
+}
+
+fn push_pad3(mut out: str, n: u64) {
+    if n < 10 {
+        out.push("00")
+    } else if n < 100 {
+        out.push("0")
+    }
+    std.text.push_u64(mut out, n)
+}
+
+fn push_pad4(mut out: str, n: u64) {
+    if n < 10 {
+        out.push("000")
+    } else if n < 100 {
+        out.push("00")
+    } else if n < 1000 {
+        out.push("0")
+    }
+    std.text.push_u64(mut out, n)
+}
+
+/// Formats `ts` as ISO-8601 UTC with millisecond precision: `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+pub fn format_ts(ts: std.time.Timestamp) -> str {
+    let dt = std.time.utc(ts)
+    let out = ""
+    let y = dt.date.year
+    if y < 0 {
+        out.push("-")
+        push_pad4(mut out, (0 - y).to_u64())
+    } else {
+        push_pad4(mut out, y.to_u64())
+    }
+    out.push("-")
+    push_pad2(mut out, dt.date.month.to_u64())
+    out.push("-")
+    push_pad2(mut out, dt.date.day.to_u64())
+    out.push("T")
+    push_pad2(mut out, dt.time.hour.to_u64())
+    out.push(":")
+    push_pad2(mut out, dt.time.minute.to_u64())
+    out.push(":")
+    push_pad2(mut out, dt.time.second.to_u64())
+    out.push(".")
+    push_pad3(mut out, (dt.time.nano / 1000000).to_u64())
+    out.push("Z")
+    out
+}
+
+/// Formats `ts` as traditional syslog UTC prefix: `Mon DD HH:MM:SS` (space-padded day).
+pub fn format_syslog_ts(ts: std.time.Timestamp) -> str {
+    let dt = std.time.utc(ts)
+    let out = ""
+    out.push(std.time.month_short(dt.date.month))
+    out.push(" ")
+    let day = dt.date.day.to_u64()
+    if day < 10 {
+        out.push(" ")
+    }
+    std.text.push_u64(mut out, day)
+    out.push(" ")
+    push_pad2(mut out, dt.time.hour.to_u64())
+    out.push(":")
+    push_pad2(mut out, dt.time.minute.to_u64())
+    out.push(":")
+    push_pad2(mut out, dt.time.second.to_u64())
+    out
+}
+
+/// Splits a data stream name into `type`, `dataset`, and `namespace` on the first two `-`.
+pub fn parse_data_stream(stream: str) -> DataStream fails { std.Malformed } {
+    let first = stream.find("-") catch { NotFound => fail std.Malformed { at: 0 } }
+    let rest = stream[(first + 1)..stream.len()]
+    let second_rel = rest.find("-") catch { NotFound => fail std.Malformed { at: first + 1 } }
+    let second = first + 1 + second_rel
+    let st = stream[0..first].clone()
+    let ds = stream[(first + 1)..second].clone()
+    let ns = stream[(second + 1)..stream.len()].clone()
+    if st.is_empty() || ds.is_empty() || ns.is_empty() {
+        fail std.Malformed { at: 0 }
+    }
+    DataStream { stream_type: st, dataset: ds, stream_ns: ns }
+}
+
+/// Formats a parsed `DataStream` back into `<type>-<dataset>-<namespace>`.
+pub fn format_data_stream(ds: DataStream) -> str {
+    "${ds.stream_type}-${ds.dataset}-${ds.stream_ns}"
+}
+
+fn parse_ip_bytes(ip: str) -> Vec<u8> fails { std.Malformed } {
+    match try std.sys.Ipv4Addr.parse(ip) {
+        .Ok(v4) => {
+            let octets = v4.octets()
+            let out: Vec<u8> = Vec.with_capacity(4)
+            for i in 0..4 {
+                out.push(octets[i])
+            }
+            return out
+        }
+        .Err(_) => ()
+    }
+    let v6 = std.sys.Ipv6Addr.parse(ip)?
+    let octets = v6.octets()
+    let out: Vec<u8> = Vec.with_capacity(16)
+    for i in 0..16 {
+        out.push(octets[i])
+    }
+    out
+}
+
+fn cmp_ip_port(a: [u8], ap: u16, b: [u8], bp: u16) -> Ordering {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..min_len {
+        if a[i] < b[i] {
+            return .Less
+        }
+        if a[i] > b[i] {
+            return .Greater
+        }
+    }
+    if a.len() < b.len() {
+        return .Less
+    }
+    if a.len() > b.len() {
+        return .Greater
+    }
+    if ap < bp {
+        .Less
+    } else if ap > bp {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+fn transport_proto_num(transport: str) -> u8 fails { std.Malformed } {
+    let lower = std.text.ascii_lower_str(transport)
+    match lower {
+        "icmp" => 1
+        "tcp" => 6
+        "udp" => 17
+        "ipv6-icmp" => 58
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+/// Computes the Corelight Community ID v1 hash for a network 5-tuple.
+pub fn community_id_v1(
+    src_ip: str,
+    dst_ip: str,
+    transport: str,
+    src_port: u16,
+    dst_port: u16,
+    seed: u16 = 0,
+) -> str fails { std.Malformed } {
+    let proto = transport_proto_num(transport)?
+    let sbytes = parse_ip_bytes(src_ip)?
+    let dbytes = parse_ip_bytes(dst_ip)?
+
+    let order = cmp_ip_port(sbytes.view_of(), src_port, dbytes.view_of(), dst_port)
+    let buf = std.bytes.Bytes.with_capacity(64)
+    buf.push_u16_be(seed)
+    if order == .Greater {
+        buf.push_bytes(dbytes.view_of())
+        buf.push_bytes(sbytes.view_of())
+        buf.push_byte(proto)
+        buf.push_byte(0)
+        buf.push_u16_be(dst_port)
+        buf.push_u16_be(src_port)
+    } else {
+        buf.push_bytes(sbytes.view_of())
+        buf.push_bytes(dbytes.view_of())
+        buf.push_byte(proto)
+        buf.push_byte(0)
+        buf.push_u16_be(src_port)
+        buf.push_u16_be(dst_port)
+    }
+    let payload = buf.view_of()
+    let h = std.crypto.Sha1.new()
+    h.update(payload)
+    let digest = h.finish()
+    let b64 = std.enc.base64_str(digest, .Standard)
+    "1:${b64}"
+}
+
+/// Returns deterministic `{ "md5", "sha1", "sha256" }` lowercase hex hashes for `seed_text`.
+pub fn deterministic_hashes(seed_text: str) -> std.json.Value {
+    let raw = std.bytes.of_str(seed_text)
+    let rv = raw.view_of()
+    let h1 = std.crypto.Sha1.new()
+    h1.update(rv)
+    let d1 = h1.finish()
+    let h2 = std.crypto.Sha256.new()
+    h2.update(rv)
+    let d2 = h2.finish()
+
+    let b = obj()
+    b.str_field("md5", md5_hex(seed_text))
+    b.str_field("sha1", std.enc.hex_str(d1))
+    b.str_field("sha256", std.enc.hex_str(d2))
+    b.build()
+}
+
+/// Returns a deterministic 16-character uppercase hex entity ID derived from SHA-256.
+pub fn make_entity_id(seed_text: str) -> str {
+    let raw = std.bytes.of_str(seed_text)
+    let h = std.crypto.Sha256.new()
+    h.update(raw.view_of())
+    let digest = h.finish()
+    let hex = std.enc.hex_str_in(digest, .Upper)
+    hex[0..16].clone()
+}
+
+/// Generates an RFC 4122 version 4 UUID string from `rng`.
+pub fn uuid_v4(mut rng: std.rand.Rng) -> str {
+    let hi = rng.next()
+    let lo = rng.next()
+    let bytes: [u8; 16] = [
+        ((hi >> 56) & 0xff).to_u8(),
+        ((hi >> 48) & 0xff).to_u8(),
+        ((hi >> 40) & 0xff).to_u8(),
+        ((hi >> 32) & 0xff).to_u8(),
+        ((hi >> 24) & 0xff).to_u8(),
+        ((hi >> 16) & 0xff).to_u8(),
+        (((hi >> 8) & 0x0f) | 0x40).to_u8(),
+        (hi & 0xff).to_u8(),
+        (((lo >> 56) & 0x3f) | 0x80).to_u8(),
+        ((lo >> 48) & 0xff).to_u8(),
+        ((lo >> 40) & 0xff).to_u8(),
+        ((lo >> 32) & 0xff).to_u8(),
+        ((lo >> 24) & 0xff).to_u8(),
+        ((lo >> 16) & 0xff).to_u8(),
+        ((lo >> 8) & 0xff).to_u8(),
+        (lo & 0xff).to_u8(),
+    ]
+    let hex = std.enc.hex_str(bytes)
+    "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+}
+
+/// Creates a seeded RNG if `seed` is `Some`, otherwise a deterministic fallback seed derived
+/// from `fallback_ns`.
+pub fn seeded_rng(seed: Option<u64>, fallback_ns: i64) -> std.rand.Rng {
+    match seed {
+        .Some(s) => std.rand.seeded(s)
+        .None => std.rand.seeded(fallback_ns.to_u64() ^ 0x9e3779b97f4a7c15)
+    }
+}
+
+/// Picks an element from `items` uniformly at random.
+pub fn rng_choice_str(mut rng: std.rand.Rng, items: [str]) -> str {
+    let idx = rng.below(items.len())
+    items[idx].clone()
+}
+
+fn sorted_unique_vec(mut s: Set<str>) -> Vec<str> {
+    let items = s.items_view()
+    let out: Vec<str> = Vec.with_capacity(items.len())
+    for i in 0..items.len() {
+        out.push(items[i].clone())
+    }
+    out.sort()
+    out
+}
+
+fn add_str_or_list_from_path(doc: std.json.Value, path: str, mut dst: Set<str>) {
+    match get_path(doc, path) {
+        .Some(v) => {
+            match v {
+                .Str { value } => {
+                    if !value.is_empty() {
+                        let _ = dst.insert(value.clone())
+                    }
+                }
+                .List { items } => {
+                    for i in 0..items.len() {
+                        match items[i] {
+                            .Str { value } => {
+                                if !value.is_empty() {
+                                    let _ = dst.insert(value.clone())
+                                }
+                            }
+                            _ => ()
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+        .None => ()
+    }
+}
+
+fn add_dict_str_values_from_path(doc: std.json.Value, path: str, mut dst: Set<str>) {
+    match get_path(doc, path) {
+        .Some(v) => {
+            match v {
+                .Object { keys, values } => {
+                    let _ = keys
+                    for i in 0..values.len() {
+                        match values[i] {
+                            .Str { value } => {
+                                if !value.is_empty() {
+                                    let _ = dst.insert(value.clone())
+                                }
+                            }
+                            _ => ()
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+        .None => ()
+    }
+}
+
+/// Collects sorted, deduplicated `related.{ip,user,hosts,hash}` arrays from an ECS document.
+pub fn collect_related(doc: std.json.Value) -> std.json.Value {
+    let ips: Set<str> = Set.new()
+    let users: Set<str> = Set.new()
+    let hosts: Set<str> = Set.new()
+    let hashes: Set<str> = Set.new()
+
+    add_str_or_list_from_path(doc, "host.ip", mut ips)
+    add_str_or_list_from_path(doc, "source.ip", mut ips)
+    add_str_or_list_from_path(doc, "destination.ip", mut ips)
+    add_str_or_list_from_path(doc, "client.ip", mut ips)
+    add_str_or_list_from_path(doc, "server.ip", mut ips)
+
+    add_str_or_list_from_path(doc, "user.name", mut users)
+    add_str_or_list_from_path(doc, "user.target.name", mut users)
+    add_str_or_list_from_path(doc, "process.user.name", mut users)
+
+    add_str_or_list_from_path(doc, "host.name", mut hosts)
+    add_str_or_list_from_path(doc, "host.hostname", mut hosts)
+    add_str_or_list_from_path(doc, "source.domain", mut hosts)
+    add_str_or_list_from_path(doc, "destination.domain", mut hosts)
+
+    add_dict_str_values_from_path(doc, "process.hash", mut hashes)
+    add_dict_str_values_from_path(doc, "process.parent.hash", mut hashes)
+    add_dict_str_values_from_path(doc, "file.hash", mut hashes)
+
+    let rel = obj()
+    if ips.len() > 0 {
+        rel.val_field("ip", list_from_vec_str(sorted_unique_vec(mut ips)))
+    }
+    if users.len() > 0 {
+        rel.val_field("user", list_from_vec_str(sorted_unique_vec(mut users)))
+    }
+    if hosts.len() > 0 {
+        rel.val_field("hosts", list_from_vec_str(sorted_unique_vec(mut hosts)))
+    }
+    if hashes.len() > 0 {
+        rel.val_field("hash", list_from_vec_str(sorted_unique_vec(mut hashes)))
+    }
+    rel.build()
+}
+
+/// Optional parameters for building an ECS 9.6.0 document.
+pub struct EcsDocOptions {
+    pub kind: str,
+    pub category: Vec<str>,
+    pub event_type: Vec<str>,
+    pub outcome: Option<str>,
+    pub action: Option<str>,
+    pub stream: Option<str>,
+    pub module: Option<str>,
+    pub original: Option<str>,
+    pub host_val: Option<std.json.Value>,
+    pub agent_val: Option<std.json.Value>,
+    pub extra: std.json.Value,
+}
+
+/// Builds a complete ECS 9.6.0 document with timestamps, event metadata, data_stream,
+/// host/agent fields, extra properties, and automatically collected `related` pivoting fields.
+pub fn build_ecs_doc(
+    ts: std.time.Timestamp,
+    opts: EcsDocOptions,
+    mut rng: std.rand.Rng,
+) -> std.json.Value {
+    let created_offset = rng.range_i64(15, 251)
+    let ingested_offset = rng.range_i64(10, 121)
+    let created_ts = ts_add_ms(ts, created_offset)
+    let ingested_ts = ts_add_ms(created_ts, ingested_offset)
+
+    let ev = obj()
+    ev.str_field("kind", opts.kind)
+    ev.val_field("category", list_from_vec_str(opts.category))
+    ev.val_field("type", list_from_vec_str(opts.event_type))
+    ev.str_field("id", uuid_v4(mut rng))
+    ev.str_field("created", format_ts(created_ts))
+    ev.str_field("ingested", format_ts(ingested_ts))
+    match opts.outcome {
+        .Some(o) => ev.str_field("outcome", o)
+        .None => ()
+    }
+    match opts.action {
+        .Some(a) => ev.str_field("action", a)
+        .None => ()
+    }
+
+    let doc_b = obj()
+    doc_b.str_field("@timestamp", format_ts(ts))
+
+    let ecs_b = obj()
+    ecs_b.str_field("version", ECS_VERSION)
+    doc_b.val_field("ecs", ecs_b.build())
+
+    let has_ds = false
+    let ds_val: std.json.Value = .Null
+    match opts.stream {
+        .Some(stream_name) => {
+            match try parse_data_stream(stream_name) {
+                .Ok(ds) => {
+                    let dsb = obj()
+                    dsb.str_field("type", ds.stream_type)
+                    dsb.str_field("dataset", ds.dataset)
+                    dsb.str_field("namespace", ds.stream_ns)
+                    ds_val = dsb.build()
+                    has_ds = true
+                    ev.str_field("dataset", ds.dataset)
+                    match opts.module {
+                        .Some(m) => ev.str_field("module", m)
+                        .None => {
+                            let mod_name = ds.dataset.split(".")[0]
+                            ev.str_field("module", mod_name)
+                        }
+                    }
+                }
+                .Err(_) => ()
+            }
+        }
+        .None => {
+            match opts.module {
+                .Some(m) => ev.str_field("module", m)
+                .None => ()
+            }
+        }
+    }
+
+    match opts.original {
+        .Some(orig) => ev.str_field("original", orig)
+        .None => ()
+    }
+
+    doc_b.val_field("event", ev.build())
+    if has_ds {
+        doc_b.val_field("data_stream", move ds_val)
+    }
+    match opts.host_val {
+        .Some(hv) => doc_b.val_field("host", hv.clone())
+        .None => ()
+    }
+    match opts.agent_val {
+        .Some(av) => doc_b.val_field("agent", av.clone())
+        .None => ()
+    }
+
+    let merged = merge_obj(doc_b.build(), opts.extra)
+    let related = collect_related(merged)
+    match related {
+        .Object { keys, values } => {
+            let _ = values
+            if keys.len() > 0 {
+                return set_field(merged, "related", move related)
+            }
+        }
+        _ => ()
+    }
+    merged
+}
