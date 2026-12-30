@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.28"
+
+jobs:
+  check-and-test:
+    name: Check, lint, test & build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            blood_cpu: ""
+          - os: macos-15
+            target: macos-arm64
+            blood_cpu: ""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld ca-certificates curl
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${BLOOD_VERSION}"
+          target="${{ matrix.target }}"
+          archive="blood-${ver}-${target}.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (
+            cd "$tmp"
+            grep "  ${archive}\$" SHA256SUMS.txt > archive.sha256
+            if command -v sha256sum >/dev/null; then
+              sha256sum -c archive.sha256
+            else
+              shasum -a 256 -c archive.sha256
+            fi
+          )
+
+          install_dir="${HOME}/.local/blood"
+          rm -rf "$install_dir"
+          mkdir -p "$install_dir"
+          tar -xzf "${tmp}/${archive}" -C "$install_dir"
+          test -x "${install_dir}/blood"
+          test -s "${install_dir}/std-store/sysroot.k2"
+          echo "${install_dir}" >> "$GITHUB_PATH"
+          "${install_dir}/blood" --version
+
+      - name: Lock dependencies
+        run: blood pkg lock
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
+
+      - name: Build binary
+        env:
+          BLOOD_CPU: ${{ matrix.blood_cpu }}
+        run: |
+          mkdir -p dist
+          blood build -o dist/siphai-log-streamer
+          ls -lh dist/siphai-log-streamer
