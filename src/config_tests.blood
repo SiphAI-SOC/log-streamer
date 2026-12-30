@@ -34,3 +34,69 @@ test "config_from_snapshot and auth_header" {
     }
     assert auth_header(key_cfg) == .Some("ApiKey my-api-key")
 }
+
+test "apply_overrides overrides all fields and preserves unset values" {
+    let base = AppConfig {
+        es_url: "http://env-es:9200",
+        kibana_url: "http://env-kibana:5601",
+        es_api_key: .Some("env-key"),
+        es_username: .Some("env-user"),
+        es_password: .Some("env-pass"),
+        verify_tls: true,
+    }
+    assert apply_overrides(base, empty_overrides()) == base
+
+    let ov = ConfigOverrides {
+        es_url: .Some("https://cli-es:9200///"),
+        kibana_url: .Some("https://cli-kibana:5601/"),
+        es_api_key: .Some(""),
+        es_username: .Some("cli-user"),
+        es_password: .Some(" cli-pass "),
+        verify_tls: .Some(false),
+        env_file: .None,
+    }
+    let merged = apply_overrides(base, ov)
+    assert merged.es_url == "https://cli-es:9200"
+    assert merged.kibana_url == "https://cli-kibana:5601"
+    assert merged.es_api_key.is_none()
+    assert merged.es_username == .Some("cli-user")
+    assert merged.es_password == .Some(" cli-pass ")
+    assert !merged.verify_tls
+
+    let ov_true = ConfigOverrides {
+        es_url: .None,
+        kibana_url: .None,
+        es_api_key: .None,
+        es_username: .None,
+        es_password: .None,
+        verify_tls: .Some(true),
+        env_file: .None,
+    }
+    let merged2 = apply_overrides(merged, ov_true)
+    assert merged2.es_url == "https://cli-es:9200"
+    assert merged2.verify_tls
+}
+
+test "load_config_with_overrides reads custom env file and applies CLI precedence" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty } {
+        std.sys.Fs.write(
+            "custom.env",
+            std.bytes.of_str("ES_URL=http://from-file:9200/\nKIBANA_URL=http://from-file:5601/\nES_USERNAME=file-user\nVERIFY_TLS=true\n"),
+        )?
+        let ov = ConfigOverrides {
+            es_url: .Some("https://from-cli:9200/"),
+            kibana_url: .None,
+            es_api_key: .Some("cli-key"),
+            es_username: .None,
+            es_password: .None,
+            verify_tls: .Some(false),
+            env_file: .Some("custom.env"),
+        }
+        let cfg = load_config_with_overrides(ov)
+        assert cfg.es_url == "https://from-cli:9200"
+        assert cfg.kibana_url == "http://from-file:5601"
+        assert cfg.es_api_key == .Some("cli-key")
+        assert cfg.es_username == .Some("file-user")
+        assert !cfg.verify_tls
+    }
+}
