@@ -9,10 +9,13 @@ Production-grade Blood (`0.0.28`) rewrite of `siphai-log-streamer`: a synthetic 
 
 - **Strict ECS `9.6.0` Validation**: Every event passes recursive dotted-key checks, 21 required field checks, UTC timestamp ordering, allowed enum validation, IP/MAC/port checks, `network.bytes`/`packets` consistency, OS-consistent process paths, and `related.*` pivoting completeness before ingestion.
 - **Realistic Multi-OS Scenarios**:
-  - **SSH Brute Force (T1110)** — jittered failed attempts against `web-prod-01`, followed by accepted password login and companion PAM session-opened event.
-  - **Encoded PowerShell & Suspicious Shell (T1059)** — UTF-16LE Base64 encoded `powershell.exe` on `WORKSTATION-07` and `curl | sh` on `web-prod-01`.
+  - **SSH Brute Force (T1110)** — jittered failed attempts against `web-prod-01`, followed by accepted password login (`SSH_SUCCESS_PID`) and companion PAM session-opened event correlated with the downstream `curl | sh` bash execution and cron persistence.
+  - **Encoded PowerShell & Suspicious Shell (T1059)** — UTF-16LE Base64 encoded `powershell.exe` on `WORKSTATION-07` and `curl | sh` on `web-prod-01` (correlated with the SSH login session).
   - **Outbound C2 Beacon (T1071)** — jittered outbound beacons to `203.0.113.77:{4444,8443}` correlated with the PowerShell `process.pid` and `process.entity_id`.
-  - **Baseline Background Traffic** — varied Linux/Windows auth (`ssh`, `sudo`), process, and network (`https/tls`, `dns`, `pgsql`) events.
+  - **Windows Security Auth (`winlog.event_id: 4625/4624/4672`)** — failed/successful logons and special privilege assignment on `WORKSTATION-07`.
+  - **File Drop, Registry/Cron Persistence (T1547) & Package Inventory** — `payload.ps1` creation, `HKCU\...\Run` persistence, `/tmp/x.sh` drop, `/etc/cron.d/siphai-health-sync`, and installed `deb`/`msi` package telemetry.
+  - **Web/WAF (T1190), Firewall & VPN** — WAF-blocked SQLi probes, outbound proxy download, benign 200/404 web traffic, perimeter firewall `deny`/internal `allow` flows, and corporate/anomalous VPN sessions.
+  - **Baseline Background Traffic** — varied Linux/Windows auth (`ssh`, `sudo`, plus benign SSH failures), process, and network (`https/tls`, `dns` including `NXDOMAIN`, `pgsql`) events.
 - **Corelight Community ID v1** computed canonically using SHA-1 + Base64.
 - **Deterministic Hashes & Entity IDs** (`md5`, `sha1`, `sha256`, 16-char uppercase SHA-256 `entity_id`).
 - **Idempotent Kibana Rule Provisioning** (`setup-rules` with optional `--install-prebuilt`).
@@ -112,11 +115,19 @@ log-streamer --version
 
 ### Data Streams & Detection Rules
 
-| Rule ID | MITRE ATT&CK | Data Stream | Severity | Risk Score |
-| --- | --- | --- | --- | --- |
-| `siphai-ssh-bruteforce` | `TA0006` / `T1110` | `logs-system.auth-default` | high | 73 |
-| `siphai-encoded-powershell` | `TA0002` / `T1059` | `logs-endpoint.events.process-default` | high | 70 |
-| `siphai-c2-beacon` | `TA0011` / `T1071` | `logs-endpoint.events.network-default` | medium | 60 |
+| Rule ID | Type | MITRE ATT&CK | Data Stream(s) | Severity | Risk Score |
+| --- | --- | --- | --- | --- | --- |
+| `siphai-ssh-bruteforce` | `threshold` (`source.ip >= 5`) | `TA0006` / `T1110` | `logs-system.auth-default` | high | 73 |
+| `siphai-encoded-powershell` | `query` | `TA0002` / `T1059` | `logs-endpoint.events.process-default` | high | 70 |
+| `siphai-c2-beacon` | `query` | `TA0011` / `T1071` | `logs-endpoint.events.network-default` | medium | 60 |
+| `siphai-persistence-registry-cron` | `query` | `TA0003` / `T1547` | `logs-endpoint.events.registry-default`, `logs-endpoint.events.file-default` | high | 75 |
+| `siphai-waf-web-attack` | `query` | `TA0001` / `T1190` | `logs-nginx.access-default` | medium | 65 |
+
+Additional telemetry data streams emitted by `seed` / `stream`:
+- `logs-windows.security-default` (Windows Security 4624/4625/4672 auth & privilege events)
+- `logs-endpoint.events.package-default` (installed `deb`/`msi` software inventory)
+- `logs-firewall.traffic-default` (perimeter `deny` and internal `allow` traffic)
+- `logs-vpn.session-default` (corporate and anomalous VPN authentication sessions)
 
 ## Development
 

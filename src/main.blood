@@ -1,7 +1,7 @@
 namespace siphai_log_streamer
 
 pub fn version() -> str {
-    "0.3.0"
+    "0.4.0"
 }
 
 fn println_out(s: str) needs { std.sys.Stdio } {
@@ -10,36 +10,43 @@ fn println_out(s: str) needs { std.sys.Stdio } {
     }
 }
 
+fn append_events(mut dst: Vec<StreamEvent>, src: Vec<StreamEvent>) {
+    for i in 0..src.len() {
+        dst.push(src[i].clone())
+    }
+}
+
 fn build_seed_batch(base_ts: std.time.Timestamp) -> Vec<StreamEvent> {
     let items: Vec<StreamEvent> = []
-    let ssh = gen_ssh_bruteforce(12, .None, base_ts)
-    for i in 0..ssh.len() {
-        items.push(ssh[i].clone())
-    }
-    let ps = gen_powershell(.None, base_ts)
-    for i in 0..ps.len() {
-        items.push(ps[i].clone())
-    }
-    let c2 = gen_c2_beacon(6, .None, base_ts)
-    for i in 0..c2.len() {
-        items.push(c2[i].clone())
-    }
-    let base = gen_baseline(20, .None, base_ts)
-    for i in 0..base.len() {
-        items.push(base[i].clone())
-    }
+    append_events(mut items, gen_ssh_bruteforce(12, .None, base_ts))
+    append_events(mut items, gen_powershell(.None, base_ts))
+    append_events(mut items, gen_c2_beacon(6, .None, base_ts))
+    append_events(mut items, gen_windows_auth(.None, base_ts))
+    append_events(mut items, gen_file_and_persistence(.None, base_ts))
+    append_events(mut items, gen_package_inventory(.None, base_ts))
+    append_events(mut items, gen_web_waf_events(.None, base_ts))
+    append_events(mut items, gen_firewall_events(.None, base_ts))
+    append_events(mut items, gen_vpn_events(.None, base_ts))
+    append_events(mut items, gen_baseline(20, .None, base_ts))
     items
 }
 
-fn build_stream_batch(base_ts: std.time.Timestamp) -> Vec<StreamEvent> {
+fn build_stream_batch(base_ts: std.time.Timestamp, batch_num: u64) -> Vec<StreamEvent> {
     let items: Vec<StreamEvent> = []
-    let base = gen_baseline(5, .None, base_ts)
-    for i in 0..base.len() {
-        items.push(base[i].clone())
-    }
-    let c2 = gen_c2_beacon(2, .None, base_ts)
-    for i in 0..c2.len() {
-        items.push(c2[i].clone())
+    append_events(mut items, gen_baseline(5, .None, base_ts))
+    append_events(mut items, gen_c2_beacon(2, .None, base_ts))
+    let slot = batch_num % 4
+    if slot == 0 {
+        append_events(mut items, gen_web_waf_events(.None, base_ts))
+    } else if slot == 1 {
+        append_events(mut items, gen_firewall_events(.None, base_ts))
+    } else if slot == 2 {
+        append_events(mut items, gen_vpn_events(.None, base_ts))
+        append_events(mut items, gen_windows_auth(.None, base_ts))
+    } else {
+        append_events(mut items, gen_ssh_bruteforce(6, .None, base_ts))
+        append_events(mut items, gen_powershell(.None, base_ts))
+        append_events(mut items, gen_file_and_persistence(.None, base_ts))
     }
     items
 }
@@ -80,7 +87,7 @@ fn run_command(cmd: Command, overrides: ConfigOverrides) -> u8 needs { http.Clie
                 if count > 0 && i >= count {
                     return 0
                 }
-                let items = build_stream_batch(now_utc())
+                let items = build_stream_batch(now_utc(), i)
                 let res = bulk_ingest(cfg, items.view_of()) catch {
                     ValidationError { message } => {
                         std.sys.Stdio.eprintln("error: ${message}")
@@ -158,5 +165,24 @@ pub fn main() -> u8 {
 }
 
 test "version is set" {
-    assert version() == "0.3.0"
+    assert version() == "0.4.0"
+}
+
+test "build_seed_batch produces valid ECS events across all scenarios" {
+    let items = build_seed_batch(ts_from_ms(1735689600000))
+    assert items.len() > 50
+    for i in 0..items.len() {
+        validate_ecs_doc(items[i].doc, .Some(items[i].stream.clone()))?
+    }
+}
+
+test "build_stream_batch rotates valid ECS events" {
+    let base_ts = ts_from_ms(1735689600000)
+    for b in 0..4 {
+        let items = build_stream_batch(base_ts, b)
+        assert items.len() > 7
+        for i in 0..items.len() {
+            validate_ecs_doc(items[i].doc, .Some(items[i].stream.clone()))?
+        }
+    }
 }

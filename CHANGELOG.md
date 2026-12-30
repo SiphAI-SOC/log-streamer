@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-30
+
+### Added
+- Windows Security auth telemetry (`logs-windows.security-default`) emitting `winlog.event_id` `4625`, `4624`, and `4672` events.
+- Endpoint file drop, Windows Registry Run key persistence, Linux cron persistence, and installed software package inventory generators (`logs-endpoint.events.file-default`, `logs-endpoint.events.registry-default`, `logs-endpoint.events.package-default`).
+- Web/proxy/WAF (`logs-nginx.access-default`), firewall `allow`/`deny` (`logs-firewall.traffic-default`), and VPN session (`logs-vpn.session-default`) generators.
+- `related.*` collection for `winlog.event_data.IpAddress`, `winlog.event_data.TargetUserName`, `url.domain`, and `dns.question.name`.
+- Benign baseline failure noise: internal SSH password failures and DNS `NXDOMAIN` responses.
+- New Kibana detection rules: `siphai-persistence-registry-cron` (`T1547`) and `siphai-waf-web-attack` (`T1190`).
+- Rotating scenario batches in `stream` mode covering web/WAF, firewall, VPN/Windows auth, and SSH/PowerShell/persistence.
+- Unit tests verifying `build_seed_batch` and rotating `build_stream_batch` outputs against ECS `9.6.0`.
+
+### Changed
+- Correlated Linux kill chain on `web-prod-01`: SSH brute force accepted login (`SSH_SUCCESS_PID`), PAM session, `curl | sh` bash execution (`admin`, parent `SSH_SUCCESS_PID`), `/tmp/x.sh` drop, and `/etc/cron.d/siphai-health-sync` creation.
+- Upgraded `siphai-ssh-bruteforce` detection rule from `query` to `threshold` (`source.ip >= 5`).
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
