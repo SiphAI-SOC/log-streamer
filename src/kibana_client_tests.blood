@@ -2,10 +2,14 @@ namespace siphai_log_streamer
 
 test "detection_rules contains expected MITRE rules" {
     let rules = detection_rules()
-    assert rules.len() == 3
+    assert rules.len() == 5
     assert get_path_str(rules[0], "rule_id") == .Some("siphai-ssh-bruteforce")
+    assert get_path_str(rules[0], "type") == .Some("threshold")
+    assert get_path_u64(rules[0], "threshold.value") == .Some(5)
     assert get_path_str(rules[1], "rule_id") == .Some("siphai-encoded-powershell")
     assert get_path_str(rules[2], "rule_id") == .Some("siphai-c2-beacon")
+    assert get_path_str(rules[3], "rule_id") == .Some("siphai-persistence-registry-cron")
+    assert get_path_str(rules[4], "rule_id") == .Some("siphai-waf-web-attack")
 }
 
 test "provision_rules creates missing rules via stub" {
@@ -14,10 +18,12 @@ test "provision_rules creates missing rules via stub" {
         http.ClientStubCtrl.on_get("/api/detection_engine/rules", 404, "{}")
         http.ClientStubCtrl.on_post("/api/detection_engine/rules", 200, "{}")
         let res = provision_rules(cfg)?
-        assert res.len() == 3
+        assert res.len() == 5
         assert res[0] == "created siphai-ssh-bruteforce"
         assert res[1] == "created siphai-encoded-powershell"
         assert res[2] == "created siphai-c2-beacon"
+        assert res[3] == "created siphai-persistence-registry-cron"
+        assert res[4] == "created siphai-waf-web-attack"
         let reqs = http.ClientStubCtrl.requests()
         assert reqs[0].headers.get("kbn-xsrf") == .Some("true")
     }
@@ -29,10 +35,12 @@ test "provision_rules updates existing rules via stub" {
         http.ClientStubCtrl.on_get("/api/detection_engine/rules", 200, "{}")
         http.ClientStubCtrl.on_put("/api/detection_engine/rules", 200, "{}")
         let res = provision_rules(cfg)?
-        assert res.len() == 3
+        assert res.len() == 5
         assert res[0] == "updated siphai-ssh-bruteforce"
         assert res[1] == "updated siphai-encoded-powershell"
         assert res[2] == "updated siphai-c2-beacon"
+        assert res[3] == "updated siphai-persistence-registry-cron"
+        assert res[4] == "updated siphai-waf-web-attack"
     }
 }
 

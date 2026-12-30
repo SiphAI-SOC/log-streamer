@@ -33,17 +33,22 @@ fn build_mitre_threat(m: MitreThreat) -> std.json.Value {
     list_val(move entries)
 }
 
-/// Returns the 3 Elastic Security detection rules matching the synthetic attack scenarios.
+/// Returns the 5 Elastic Security detection rules matching the synthetic attack scenarios.
 pub fn detection_rules() -> Vec<std.json.Value> {
     let rules: Vec<std.json.Value> = []
+
+    let r1_thresh = obj()
+    r1_thresh.str_list_field("field", ["source.ip"])
+    r1_thresh.u64_field("value", 5)
 
     let r1 = obj()
     r1.str_field("rule_id", "siphai-ssh-bruteforce")
     r1.str_field("name", "Siphai: SSH Brute Force (T1110)")
-    r1.str_field("description", "Detects repeated failed SSH logins followed by success.")
-    r1.str_field("type", "query")
+    r1.str_field("description", "Detects repeated failed SSH logins from a single source IP.")
+    r1.str_field("type", "threshold")
     r1.str_field("language", "kuery")
     r1.str_field("query", "event.category: \"authentication\" and event.action: \"ssh_login\" and event.outcome: \"failure\"")
+    r1.val_field("threshold", r1_thresh.build())
     r1.str_list_field("index", [AUTH_STREAM])
     r1.str_field("severity", "high")
     r1.u64_field("risk_score", 73)
@@ -114,6 +119,58 @@ pub fn detection_rules() -> Vec<std.json.Value> {
         }),
     )
     rules.push(r3.build())
+
+    let r4 = obj()
+    r4.str_field("rule_id", "siphai-persistence-registry-cron")
+    r4.str_field("name", "Siphai: Registry Run Key or Cron Persistence (T1547)")
+    r4.str_field("description", "Detects Windows Run key modifications and Linux cron file creation.")
+    r4.str_field("type", "query")
+    r4.str_field("language", "kuery")
+    r4.str_field("query", "registry.path: *Run* or file.path: *cron*")
+    r4.str_list_field("index", [REGISTRY_STREAM, FILE_STREAM])
+    r4.str_field("severity", "high")
+    r4.u64_field("risk_score", 75)
+    r4.bool_field("enabled", true)
+    r4.str_field("interval", "1m")
+    r4.str_field("from", "now-6m")
+    r4.val_field(
+        "threat",
+        build_mitre_threat(MitreThreat {
+            tactic_id: "TA0003",
+            tactic_name: "Persistence",
+            tactic_ref: "https://attack.mitre.org/tactics/TA0003/",
+            tech_id: "T1547",
+            tech_name: "Boot or Logon Autostart Execution",
+            tech_ref: "https://attack.mitre.org/techniques/T1547/",
+        }),
+    )
+    rules.push(r4.build())
+
+    let r5 = obj()
+    r5.str_field("rule_id", "siphai-waf-web-attack")
+    r5.str_field("name", "Siphai: WAF Blocked Web Attack (T1190)")
+    r5.str_field("description", "Detects web application attacks blocked by WAF.")
+    r5.str_field("type", "query")
+    r5.str_field("language", "kuery")
+    r5.str_field("query", "event.category: \"web\" and event.action: \"waf_blocked\"")
+    r5.str_list_field("index", [WEB_STREAM])
+    r5.str_field("severity", "medium")
+    r5.u64_field("risk_score", 65)
+    r5.bool_field("enabled", true)
+    r5.str_field("interval", "1m")
+    r5.str_field("from", "now-6m")
+    r5.val_field(
+        "threat",
+        build_mitre_threat(MitreThreat {
+            tactic_id: "TA0001",
+            tactic_name: "Initial Access",
+            tactic_ref: "https://attack.mitre.org/tactics/TA0001/",
+            tech_id: "T1190",
+            tech_name: "Exploit Public-Facing Application",
+            tech_ref: "https://attack.mitre.org/techniques/T1190/",
+        }),
+    )
+    rules.push(r5.build())
 
     rules
 }
