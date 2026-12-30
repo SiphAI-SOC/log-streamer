@@ -1,0 +1,363 @@
+namespace siphai_log_streamer
+
+pub const WIN_SEC_STREAM: str = "logs-windows.security-default"
+pub const FILE_STREAM: str = "logs-endpoint.events.file-default"
+pub const REGISTRY_STREAM: str = "logs-endpoint.events.registry-default"
+pub const PACKAGE_STREAM: str = "logs-endpoint.events.package-default"
+
+fn windows_ps_process() -> std.json.Value {
+    let p = obj()
+    p.u64_field("pid", POWERSHELL_PID)
+    p.str_field("entity_id", powershell_entity_id())
+    p.str_field("name", "powershell.exe")
+    p.str_field("executable", POWERSHELL_EXE)
+    p.build()
+}
+
+fn linux_bash_process() -> std.json.Value {
+    let p = obj()
+    p.u64_field("pid", LINUX_BASH_PID)
+    p.str_field("entity_id", linux_bash_entity_id())
+    p.str_field("name", "bash")
+    p.str_field("executable", "/usr/bin/bash")
+    p.build()
+}
+
+fn build_package_event(
+    ts: std.time.Timestamp,
+    host: HostProfile,
+    pkg_type: str,
+    pkg_name: str,
+    pkg_version: str,
+    mut rng: std.rand.Rng,
+) -> StreamEvent {
+    let pkg = obj()
+    pkg.str_field("name", pkg_name)
+    pkg.str_field("version", pkg_version)
+    pkg.str_field("type", pkg_type)
+
+    let extra = obj()
+    extra.val_field("package", pkg.build())
+
+    let opts = EcsDocOptions {
+        kind: "event",
+        category: ["package"],
+        event_type: ["info"],
+        outcome: .Some("success"),
+        action: .Some("installed_package"),
+        stream: .Some(PACKAGE_STREAM),
+        module: .Some("endpoint"),
+        original: .None,
+        host_val: .Some(host_ecs(host)),
+        agent_val: .Some(agent_ecs(host, "endpoint")),
+        extra: extra.build(),
+    }
+    let doc = build_ecs_doc(ts, opts, mut rng)
+    StreamEvent { stream: PACKAGE_STREAM, doc: move doc }
+}
+
+/// Generates 3 Windows Security authentication events on `WORKSTATION-07`:
+/// 4625 (failed logon), 4624 (successful logon), and 4672 (special privileges assigned).
+pub fn gen_windows_auth(
+    seed: Option<u64> = .None,
+    base_ts: std.time.Timestamp = ts_from_ms(1735689600000),
+) -> Vec<StreamEvent> {
+    let rng = seeded_rng(seed, ts_ns(base_ts))
+    let win_host = workstation_07()
+    let out: Vec<StreamEvent> = []
+
+    // Event 1: 4625 - Failed logon
+    let ts_4625 = ts_add_ms(base_ts, -6000)
+    let ed_4625 = obj()
+    ed_4625.str_field("TargetUserName", "jdoe")
+    ed_4625.str_field("IpAddress", SSH_SRC_IP)
+    ed_4625.str_field("LogonType", "10")
+
+    let wl_4625 = obj()
+    wl_4625.str_field("event_id", "4625")
+    wl_4625.str_field("channel", "Security")
+    wl_4625.str_field("provider_name", "Microsoft-Windows-Security-Auditing")
+    wl_4625.val_field("event_data", ed_4625.build())
+
+    let src_4625 = obj()
+    src_4625.str_field("ip", SSH_SRC_IP)
+    src_4625.str_field("address", SSH_SRC_IP)
+
+    let extra_4625 = obj()
+    extra_4625.val_field("winlog", wl_4625.build())
+    extra_4625.val_field("source", src_4625.build())
+    extra_4625.str_field("message", "An account failed to log on: jdoe from ${SSH_SRC_IP}")
+    match windows_user_ecs("jdoe") {
+        .Some(u) => extra_4625.val_field("user", move u)
+        .None => ()
+    }
+
+    let opts_4625 = EcsDocOptions {
+        kind: "event",
+        category: ["authentication"],
+        event_type: ["start"],
+        outcome: .Some("failure"),
+        action: .Some("logon_failed"),
+        stream: .Some(WIN_SEC_STREAM),
+        module: .Some("windows"),
+        original: .None,
+        host_val: .Some(host_ecs(win_host)),
+        agent_val: .Some(agent_ecs(win_host, "winlogbeat")),
+        extra: extra_4625.build(),
+    }
+    let doc_4625 = build_ecs_doc(ts_4625, opts_4625, mut rng)
+    out.push(StreamEvent { stream: WIN_SEC_STREAM, doc: move doc_4625 })
+
+    // Event 2: 4624 - Successful logon
+    let ts_4624 = ts_add_ms(base_ts, -3000)
+    let ed_4624 = obj()
+    ed_4624.str_field("TargetUserName", "jdoe")
+    ed_4624.str_field("IpAddress", SSH_SRC_IP)
+    ed_4624.str_field("LogonType", "10")
+
+    let wl_4624 = obj()
+    wl_4624.str_field("event_id", "4624")
+    wl_4624.str_field("channel", "Security")
+    wl_4624.str_field("provider_name", "Microsoft-Windows-Security-Auditing")
+    wl_4624.val_field("event_data", ed_4624.build())
+
+    let src_4624 = obj()
+    src_4624.str_field("ip", SSH_SRC_IP)
+    src_4624.str_field("address", SSH_SRC_IP)
+
+    let extra_4624 = obj()
+    extra_4624.val_field("winlog", wl_4624.build())
+    extra_4624.val_field("source", src_4624.build())
+    extra_4624.str_field("message", "An account was successfully logged on: jdoe from ${SSH_SRC_IP}")
+    match windows_user_ecs("jdoe") {
+        .Some(u) => extra_4624.val_field("user", move u)
+        .None => ()
+    }
+
+    let opts_4624 = EcsDocOptions {
+        kind: "event",
+        category: ["authentication"],
+        event_type: ["start"],
+        outcome: .Some("success"),
+        action: .Some("logged-in"),
+        stream: .Some(WIN_SEC_STREAM),
+        module: .Some("windows"),
+        original: .None,
+        host_val: .Some(host_ecs(win_host)),
+        agent_val: .Some(agent_ecs(win_host, "winlogbeat")),
+        extra: extra_4624.build(),
+    }
+    let doc_4624 = build_ecs_doc(ts_4624, opts_4624, mut rng)
+    out.push(StreamEvent { stream: WIN_SEC_STREAM, doc: move doc_4624 })
+
+    // Event 3: 4672 - Special privileges assigned
+    let ts_4672 = ts_add_ms(base_ts, -1000)
+    let ed_4672 = obj()
+    ed_4672.str_field("TargetUserName", "jdoe")
+    ed_4672.str_field("PrivilegeList", "SeDebugPrivilege")
+
+    let wl_4672 = obj()
+    wl_4672.str_field("event_id", "4672")
+    wl_4672.str_field("channel", "Security")
+    wl_4672.str_field("provider_name", "Microsoft-Windows-Security-Auditing")
+    wl_4672.val_field("event_data", ed_4672.build())
+
+    let extra_4672 = obj()
+    extra_4672.val_field("winlog", wl_4672.build())
+    extra_4672.str_field("message", "Special privileges assigned to new logon: jdoe")
+    match windows_user_ecs("jdoe") {
+        .Some(u) => extra_4672.val_field("user", move u)
+        .None => ()
+    }
+
+    let opts_4672 = EcsDocOptions {
+        kind: "event",
+        category: ["authentication", "iam"],
+        event_type: ["info"],
+        outcome: .Some("success"),
+        action: .Some("privilege_assigned"),
+        stream: .Some(WIN_SEC_STREAM),
+        module: .Some("windows"),
+        original: .None,
+        host_val: .Some(host_ecs(win_host)),
+        agent_val: .Some(agent_ecs(win_host, "winlogbeat")),
+        extra: extra_4672.build(),
+    }
+    let doc_4672 = build_ecs_doc(ts_4672, opts_4672, mut rng)
+    out.push(StreamEvent { stream: WIN_SEC_STREAM, doc: move doc_4672 })
+
+    out
+}
+
+/// Generates 4 correlated endpoint file and persistence events across Windows and Linux:
+/// payload drop, Registry Run key persistence, Linux script drop, and cron persistence.
+pub fn gen_file_and_persistence(
+    seed: Option<u64> = .None,
+    base_ts: std.time.Timestamp = ts_from_ms(1735689600000),
+) -> Vec<StreamEvent> {
+    let rng = seeded_rng(seed, ts_ns(base_ts))
+    let win_host = workstation_07()
+    let linux_host = web_prod_01()
+    let out: Vec<StreamEvent> = []
+
+    // Event 1: Windows payload file creation
+    let ps_payload_path = "C:\\Users\\jdoe\\Downloads\\payload.ps1"
+    let win_file = obj()
+    win_file.str_field("path", ps_payload_path)
+    win_file.str_field("name", "payload.ps1")
+    win_file.str_field("extension", "ps1")
+    win_file.u64_field("size", 2048)
+    win_file.val_field("hash", deterministic_hashes(ps_payload_path))
+
+    let win_file_extra = obj()
+    win_file_extra.val_field("file", win_file.build())
+    win_file_extra.val_field("process", windows_ps_process())
+    match windows_user_ecs("jdoe") {
+        .Some(u) => win_file_extra.val_field("user", move u)
+        .None => ()
+    }
+
+    let win_file_opts = EcsDocOptions {
+        kind: "event",
+        category: ["file"],
+        event_type: ["creation"],
+        outcome: .Some("success"),
+        action: .Some("creation"),
+        stream: .Some(FILE_STREAM),
+        module: .Some("endpoint"),
+        original: .None,
+        host_val: .Some(host_ecs(win_host)),
+        agent_val: .Some(agent_ecs(win_host, "endpoint")),
+        extra: win_file_extra.build(),
+    }
+    let doc_win_file = build_ecs_doc(ts_add_ms(base_ts, 500), win_file_opts, mut rng)
+    out.push(StreamEvent { stream: FILE_STREAM, doc: move doc_win_file })
+
+    // Event 2: Windows Registry Run key persistence
+    let reg_data = obj()
+    reg_data.str_field("type", "REG_SZ")
+    reg_data.str_list_field(
+        "strings",
+        ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoP -W Hidden -File C:\\Users\\jdoe\\Downloads\\payload.ps1"],
+    )
+
+    let reg = obj()
+    reg.str_field("hive", "HKCU")
+    reg.str_field("key", "Software\\Microsoft\\Windows\\CurrentVersion\\Run")
+    reg.str_field("value", "WindowsUpdateSvc")
+    reg.str_field("path", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\WindowsUpdateSvc")
+    reg.val_field("data", reg_data.build())
+
+    let reg_extra = obj()
+    reg_extra.val_field("registry", reg.build())
+    reg_extra.val_field("process", windows_ps_process())
+    match windows_user_ecs("jdoe") {
+        .Some(u) => reg_extra.val_field("user", move u)
+        .None => ()
+    }
+
+    let reg_opts = EcsDocOptions {
+        kind: "event",
+        category: ["registry"],
+        event_type: ["change"],
+        outcome: .Some("success"),
+        action: .Some("registry_persistence"),
+        stream: .Some(REGISTRY_STREAM),
+        module: .Some("endpoint"),
+        original: .None,
+        host_val: .Some(host_ecs(win_host)),
+        agent_val: .Some(agent_ecs(win_host, "endpoint")),
+        extra: reg_extra.build(),
+    }
+    let doc_reg = build_ecs_doc(ts_add_ms(base_ts, 1200), reg_opts, mut rng)
+    out.push(StreamEvent { stream: REGISTRY_STREAM, doc: move doc_reg })
+
+    // Event 3: Linux script drop
+    let linux_script_path = "/tmp/x.sh"
+    let linux_file = obj()
+    linux_file.str_field("path", linux_script_path)
+    linux_file.str_field("name", "x.sh")
+    linux_file.str_field("extension", "sh")
+    linux_file.u64_field("size", 1024)
+    linux_file.val_field("hash", deterministic_hashes(linux_script_path))
+
+    let linux_file_extra = obj()
+    linux_file_extra.val_field("file", linux_file.build())
+    linux_file_extra.val_field("process", linux_bash_process())
+    match linux_user_ecs("admin") {
+        .Some(u) => linux_file_extra.val_field("user", move u)
+        .None => ()
+    }
+
+    let linux_file_opts = EcsDocOptions {
+        kind: "event",
+        category: ["file"],
+        event_type: ["creation"],
+        outcome: .Some("success"),
+        action: .Some("creation"),
+        stream: .Some(FILE_STREAM),
+        module: .Some("endpoint"),
+        original: .None,
+        host_val: .Some(host_ecs(linux_host)),
+        agent_val: .Some(agent_ecs(linux_host, "endpoint")),
+        extra: linux_file_extra.build(),
+    }
+    let doc_linux_file = build_ecs_doc(ts_add_ms(base_ts, -4000), linux_file_opts, mut rng)
+    out.push(StreamEvent { stream: FILE_STREAM, doc: move doc_linux_file })
+
+    // Event 4: Linux cron persistence file creation
+    let cron_path = "/etc/cron.d/siphai-health-sync"
+    let cron_file = obj()
+    cron_file.str_field("path", cron_path)
+    cron_file.str_field("name", "siphai-health-sync")
+    cron_file.u64_field("size", 128)
+    cron_file.val_field("hash", deterministic_hashes(cron_path))
+
+    let cron_extra = obj()
+    cron_extra.val_field("file", cron_file.build())
+    cron_extra.val_field("process", linux_bash_process())
+    match linux_user_ecs("admin") {
+        .Some(u) => cron_extra.val_field("user", move u)
+        .None => ()
+    }
+
+    let cron_opts = EcsDocOptions {
+        kind: "event",
+        category: ["file"],
+        event_type: ["creation"],
+        outcome: .Some("success"),
+        action: .Some("file_creation_cron_persistence"),
+        stream: .Some(FILE_STREAM),
+        module: .Some("endpoint"),
+        original: .None,
+        host_val: .Some(host_ecs(linux_host)),
+        agent_val: .Some(agent_ecs(linux_host, "endpoint")),
+        extra: cron_extra.build(),
+    }
+    let doc_cron = build_ecs_doc(ts_add_ms(base_ts, -2500), cron_opts, mut rng)
+    out.push(StreamEvent { stream: FILE_STREAM, doc: move doc_cron })
+
+    out
+}
+
+/// Generates 6 installed package inventory events across `web-prod-01` (deb)
+/// and `WORKSTATION-07` (msi).
+pub fn gen_package_inventory(
+    seed: Option<u64> = .None,
+    base_ts: std.time.Timestamp = ts_from_ms(1735689600000),
+) -> Vec<StreamEvent> {
+    let rng = seeded_rng(seed, ts_ns(base_ts))
+    let linux_host = web_prod_01()
+    let win_host = workstation_07()
+    let out: Vec<StreamEvent> = []
+
+    out.push(build_package_event(ts_add_ms(base_ts, 0), linux_host, "deb", "nginx", "1.24.0-1ubuntu1", mut rng))
+    out.push(build_package_event(ts_add_ms(base_ts, 100), linux_host, "deb", "openssl", "3.0.2-0ubuntu1.15", mut rng))
+    out.push(build_package_event(ts_add_ms(base_ts, 200), linux_host, "deb", "openssh-server", "1:8.9p1-3ubuntu0.6", mut rng))
+
+    out.push(build_package_event(ts_add_ms(base_ts, 300), win_host, "msi", "Google Chrome", "126.0.6478.127", mut rng))
+    out.push(build_package_event(ts_add_ms(base_ts, 400), win_host, "msi", "Microsoft Visual Studio Code", "1.91.1", mut rng))
+    out.push(build_package_event(ts_add_ms(base_ts, 500), win_host, "msi", "Git", "2.45.2", mut rng))
+
+    out
+}

@@ -1,0 +1,107 @@
+namespace siphai_log_streamer
+
+test "windows auth generator emits valid 4625 4624 4672 sequence" {
+    let events = gen_windows_auth(.Some(7), ts_from_ms(1735689600000))
+    assert events.len() == 3
+
+    for i in 0..events.len() {
+        let ev = events[i]
+        assert ev.stream == WIN_SEC_STREAM
+        validate_ecs_doc(ev.doc, .Some(ev.stream.clone()))?
+        assert get_path_str(ev.doc, "host.os.type") == .Some("windows")
+        assert get_path_str(ev.doc, "agent.type") == .Some("winlogbeat")
+        assert get_path_str(ev.doc, "winlog.channel") == .Some("Security")
+        assert get_path_str(ev.doc, "winlog.provider_name") == .Some("Microsoft-Windows-Security-Auditing")
+        assert get_path_str(ev.doc, "user.name") == .Some("jdoe")
+        assert get_path(ev.doc, "related.user").is_some()
+        assert get_path(ev.doc, "related.hosts").is_some()
+    }
+
+    assert get_path_str(events[0].doc, "winlog.event_id") == .Some("4625")
+    assert get_path_str(events[0].doc, "event.outcome") == .Some("failure")
+    assert get_path_str(events[0].doc, "source.ip") == .Some(SSH_SRC_IP)
+    assert get_path(events[0].doc, "related.ip").is_some()
+
+    assert get_path_str(events[1].doc, "winlog.event_id") == .Some("4624")
+    assert get_path_str(events[1].doc, "event.outcome") == .Some("success")
+    assert get_path_str(events[1].doc, "source.ip") == .Some(SSH_SRC_IP)
+    assert get_path(events[1].doc, "related.ip").is_some()
+
+    assert get_path_str(events[2].doc, "winlog.event_id") == .Some("4672")
+    assert get_path_str(events[2].doc, "event.outcome") == .Some("success")
+    assert get_path_str(events[2].doc, "winlog.event_data.PrivilegeList") == .Some("SeDebugPrivilege")
+}
+
+test "file and persistence generator correlates PIDs hashes and registry" {
+    let events = gen_file_and_persistence(.Some(13), ts_from_ms(1735689600000))
+    assert events.len() == 4
+
+    for i in 0..events.len() {
+        let ev = events[i]
+        validate_ecs_doc(ev.doc, .Some(ev.stream.clone()))?
+        assert get_path_str(ev.doc, "agent.type") == .Some("endpoint")
+        assert get_path(ev.doc, "related.user").is_some()
+        assert get_path(ev.doc, "related.hosts").is_some()
+    }
+
+    // Event 0: Windows payload drop
+    let win_file = events[0].doc
+    assert events[0].stream == FILE_STREAM
+    assert get_path_str(win_file, "file.path") == .Some("C:\\Users\\jdoe\\Downloads\\payload.ps1")
+    assert get_path_str(win_file, "file.hash.sha256").is_some()
+    assert get_path(win_file, "related.hash").is_some()
+    assert get_path_u64(win_file, "process.pid") == .Some(POWERSHELL_PID)
+    assert get_path_str(win_file, "process.entity_id") == .Some(powershell_entity_id())
+
+    // Event 1: Windows Registry Run key persistence
+    let reg = events[1].doc
+    assert events[1].stream == REGISTRY_STREAM
+    assert get_path_str(reg, "registry.path") == .Some("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\WindowsUpdateSvc")
+    assert get_path_str(reg, "event.action") == .Some("registry_persistence")
+    assert get_path_u64(reg, "process.pid") == .Some(POWERSHELL_PID)
+    assert get_path_str(reg, "process.entity_id") == .Some(powershell_entity_id())
+
+    // Event 2: Linux script drop
+    let linux_file = events[2].doc
+    assert events[2].stream == FILE_STREAM
+    assert get_path_str(linux_file, "file.path") == .Some("/tmp/x.sh")
+    assert get_path_str(linux_file, "file.hash.sha256").is_some()
+    assert get_path(linux_file, "related.hash").is_some()
+    assert get_path_u64(linux_file, "process.pid") == .Some(LINUX_BASH_PID)
+    assert get_path_str(linux_file, "process.entity_id") == .Some(linux_bash_entity_id())
+
+    // Event 3: Linux cron persistence
+    let cron = events[3].doc
+    assert events[3].stream == FILE_STREAM
+    assert get_path_str(cron, "file.path") == .Some("/etc/cron.d/siphai-health-sync")
+    assert get_path_str(cron, "file.hash.sha256").is_some()
+    assert get_path(cron, "related.hash").is_some()
+    assert get_path_str(cron, "event.action") == .Some("file_creation_cron_persistence")
+    assert get_path_u64(cron, "process.pid") == .Some(LINUX_BASH_PID)
+    assert get_path_str(cron, "process.entity_id") == .Some(linux_bash_entity_id())
+}
+
+test "package inventory generator emits valid deb and msi packages" {
+    let events = gen_package_inventory(.Some(19), ts_from_ms(1735689600000))
+    assert events.len() == 6
+
+    for i in 0..events.len() {
+        let ev = events[i]
+        assert ev.stream == PACKAGE_STREAM
+        validate_ecs_doc(ev.doc, .Some(ev.stream.clone()))?
+        assert get_path_str(ev.doc, "agent.type") == .Some("endpoint")
+        assert get_path_str(ev.doc, "event.action") == .Some("installed_package")
+        assert get_path(ev.doc, "related.hosts").is_some()
+        assert get_path(ev.doc, "related.ip").is_some()
+    }
+
+    assert get_path_str(events[0].doc, "package.name") == .Some("nginx")
+    assert get_path_str(events[0].doc, "package.type") == .Some("deb")
+    assert get_path_str(events[1].doc, "package.name") == .Some("openssl")
+    assert get_path_str(events[2].doc, "package.name") == .Some("openssh-server")
+
+    assert get_path_str(events[3].doc, "package.name") == .Some("Google Chrome")
+    assert get_path_str(events[3].doc, "package.type") == .Some("msi")
+    assert get_path_str(events[4].doc, "package.name") == .Some("Microsoft Visual Studio Code")
+    assert get_path_str(events[5].doc, "package.name") == .Some("Git")
+}
