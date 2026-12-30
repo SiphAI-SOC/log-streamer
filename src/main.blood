@@ -1,7 +1,7 @@
 namespace siphai_log_streamer
 
 pub fn version() -> str {
-    "0.2.0"
+    "0.3.0"
 }
 
 fn println_out(s: str) needs { std.sys.Stdio } {
@@ -158,5 +158,5 @@ pub fn main() -> u8 {
 }
 
 test "version is set" {
-    assert version() == "0.2.0"
+    assert version() == "0.3.0"
 }
