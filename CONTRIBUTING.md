@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for contributing to `siphai-log-streamer-blood`!
+Thank you for contributing to `siphai-log-streamer`!
 
 ## Prerequisites
 

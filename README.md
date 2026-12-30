@@ -1,7 +1,7 @@
 # Siphai Log Streamer (Blood)
 
-[![CI](https://github.com/SiphAI-SOC/log-streamer-blood/actions/workflows/ci.yml/badge.svg)](https://github.com/SiphAI-SOC/log-streamer-blood/actions/workflows/ci.yml)
-[![Release](https://github.com/SiphAI-SOC/log-streamer-blood/actions/workflows/release.yml/badge.svg)](https://github.com/SiphAI-SOC/log-streamer-blood/actions/workflows/release.yml)
+[![CI](https://github.com/SiphAI-SOC/log-streamer/actions/workflows/ci.yml/badge.svg)](https://github.com/SiphAI-SOC/log-streamer/actions/workflows/ci.yml)
+[![Release](https://github.com/SiphAI-SOC/log-streamer/actions/workflows/release.yml/badge.svg)](https://github.com/SiphAI-SOC/log-streamer/actions/workflows/release.yml)
 
 Production-grade Blood (`0.0.28`) rewrite of `siphai-log-streamer`: a synthetic Elastic Common Schema (ECS `9.6.0`) data stream generator, validator, and Elastic Security detection rule seeder compiled to a standalone native binary.
 
@@ -23,7 +23,7 @@ Production-grade Blood (`0.0.28`) rewrite of `siphai-log-streamer`: a synthetic 
 
 ### Prebuilt Binary (Recommended)
 
-Download the archive for your platform (`linux-x86_64`, `linux-arm64`, or `macos-arm64`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/SiphAI-SOC/log-streamer-blood/releases):
+Download the archive for your platform (`linux-x86_64`, `linux-arm64`, or `macos-arm64`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/SiphAI-SOC/log-streamer/releases):
 
 ```sh
 tar -xzf siphai-log-streamer-v0.1.0-<target>.tar.gz
