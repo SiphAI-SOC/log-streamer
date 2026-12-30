@@ -1,0 +1,44 @@
+namespace siphai_log_streamer
+
+test "c2 beacon generator valid ECS and correlates with powershell" {
+    let events = gen_c2_beacon(6, .Some(19), ts_from_ms(1735689600000))
+    assert events.len() == 6
+
+    let src_ports: Set<u64> = Set.new()
+    for i in 0..events.len() {
+        let ev = events[i]
+        assert ev.stream == NET_STREAM
+        validate_ecs_doc(ev.doc, .Some(ev.stream.clone()))?
+        assert get_path_str(ev.doc, "ecs.version") == .Some("9.6.0")
+        assert get_path_str(ev.doc, "agent.type") == .Some("endpoint")
+        assert get_path_str(ev.doc, "host.os.type") == .Some("windows")
+        assert get_path_str(ev.doc, "network.direction") == .Some("outbound")
+        assert get_path_str(ev.doc, "network.transport") == .Some("tcp")
+        let proto = get_path_str(ev.doc, "network.protocol") ?? ""
+        assert proto == "http" || proto == "tls"
+        let dport = get_path_u64(ev.doc, "destination.port") ?? 0
+        assert dport == 4444 || dport == 8443
+
+        let sb = get_path_u64(ev.doc, "source.bytes") ?? 0
+        let db = get_path_u64(ev.doc, "destination.bytes") ?? 0
+        let nb = get_path_u64(ev.doc, "network.bytes") ?? 0
+        assert nb == sb + db
+
+        let sp = get_path_u64(ev.doc, "source.packets") ?? 0
+        let dp = get_path_u64(ev.doc, "destination.packets") ?? 0
+        let np = get_path_u64(ev.doc, "network.packets") ?? 0
+        assert np == sp + dp
+
+        assert get_path_str(ev.doc, "network.community_id").is_some()
+        assert get_path_u64(ev.doc, "process.pid") == .Some(POWERSHELL_PID)
+        assert get_path_str(ev.doc, "process.entity_id") == .Some(powershell_entity_id())
+
+        match get_path_u64(ev.doc, "source.port") {
+            .Some(p) => {
+                let _ = src_ports.insert(p)
+            }
+            .None => assert false
+        }
+    }
+    assert src_ports.len() > 1
+}

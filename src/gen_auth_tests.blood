@@ -1,0 +1,53 @@
+namespace siphai_log_streamer
+
+test "ssh bruteforce generator valid ECS and realistic" {
+    let events = gen_ssh_bruteforce(12, .Some(7), ts_from_ms(1735689600000))
+    // 12 failures + 1 success + 1 PAM session opened
+    assert events.len() == 14
+
+    let fail_count: u64 = 0
+    let ports: Set<u64> = Set.new()
+
+    for i in 0..events.len() {
+        let ev = events[i]
+        assert ev.stream == AUTH_STREAM
+        validate_ecs_doc(ev.doc, .Some(ev.stream.clone()))?
+        assert get_path_str(ev.doc, "ecs.version") == .Some("9.6.0")
+        assert get_path_str(ev.doc, "host.os.type") == .Some("linux")
+        assert get_path_str(ev.doc, "agent.type") == .Some("filebeat")
+        assert get_path_str(ev.doc, "log.file.path") == .Some("/var/log/auth.log")
+        assert get_path_str(ev.doc, "event.original").is_some()
+
+        if get_path_str(ev.doc, "event.outcome") == .Some("failure") {
+            fail_count += 1
+            assert get_path_str(ev.doc, "event.action") == .Some("ssh_login")
+            assert get_path_u64(ev.doc, "destination.port") == .Some(22)
+            assert get_path_str(ev.doc, "network.transport") == .Some("tcp")
+            assert get_path_str(ev.doc, "network.protocol") == .Some("ssh")
+            assert get_path_str(ev.doc, "network.direction") == .Some("inbound")
+            assert get_path_str(ev.doc, "system.auth.ssh.event") == .Some("Failed")
+            assert get_path_str(ev.doc, "network.community_id").is_some()
+            match get_path_u64(ev.doc, "source.port") {
+                .Some(p) => {
+                    let _ = ports.insert(p)
+                }
+                .None => assert false
+            }
+        }
+    }
+
+    assert fail_count == 12
+    assert ports.len() > 1
+
+    let success = events[12].doc
+    assert get_path_str(success, "event.action") == .Some("ssh_login")
+    assert get_path_str(success, "event.outcome") == .Some("success")
+    assert get_path_str(success, "system.auth.ssh.event") == .Some("Accepted")
+
+    let pam = events[13].doc
+    assert get_path_str(pam, "event.action") == .Some("ssh_login_session_opened")
+    assert get_path_str(pam, "message").is_some()
+    let pam_msg = get_path_str(pam, "message") ?? ""
+    assert pam_msg.contains("pam_unix(sshd:session): session opened")
+    assert get_path_u64(pam, "process.pid") == get_path_u64(success, "process.pid")
+}

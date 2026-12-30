@@ -1,0 +1,279 @@
+namespace siphai_log_streamer
+
+pub const AUTH_STREAM: str = "logs-system.auth-default"
+
+const SSH_SRC_IP: str = "198.51.100.23"
+const SSH_USER: str = "admin"
+
+fn ssh_src_geo() -> std.json.Value {
+    let loc = obj()
+    loc.f64_field("lat", 55.7558)
+    loc.f64_field("lon", 37.6173)
+
+    let g = obj()
+    g.str_field("country_iso_code", "RU")
+    g.str_field("country_name", "Russia")
+    g.str_field("city_name", "Moscow")
+    g.str_field("continent_name", "Europe")
+    g.val_field("location", loc.build())
+    g.build()
+}
+
+fn ssh_src_as() -> std.json.Value {
+    let org = obj()
+    org.str_field("name", "Example Hosting Ltd")
+
+    let a = obj()
+    a.u64_field("number", 64500)
+    a.val_field("organization", org.build())
+    a.build()
+}
+
+fn syslog_auth_obj(log_offset: u64) -> std.json.Value {
+    let file_b = obj()
+    file_b.str_field("path", "/var/log/auth.log")
+
+    let fac = obj()
+    fac.u64_field("code", 4)
+    fac.str_field("name", "auth")
+
+    let sev = obj()
+    sev.u64_field("code", 6)
+    sev.str_field("name", "informational")
+
+    let sysl = obj()
+    sysl.val_field("facility", fac.build())
+    sysl.val_field("severity", sev.build())
+    sysl.u64_field("priority", 38)
+
+    let l = obj()
+    l.val_field("file", file_b.build())
+    l.u64_field("offset", log_offset)
+    l.val_field("syslog", sysl.build())
+    l.build()
+}
+
+fn build_ssh_event(
+    ts: std.time.Timestamp,
+    host: HostProfile,
+    outcome: str,
+    src_ip: str,
+    src_port: u16,
+    sshd_pid: u64,
+    user_name: str,
+    invalid_user: bool,
+    log_offset: u64,
+    mut rng: std.rand.Rng,
+) -> std.json.Value {
+    let host_ip = host.ip[0]
+    let ssh_event = if outcome == "failure" { "Failed" } else { "Accepted" }
+    let msg = if outcome == "failure" {
+        if invalid_user {
+            "Failed password for invalid user ${user_name} from ${src_ip} port ${src_port} ssh2"
+        } else {
+            "Failed password for ${user_name} from ${src_ip} port ${src_port} ssh2"
+        }
+    } else {
+        "Accepted password for ${user_name} from ${src_ip} port ${src_port} ssh2"
+    }
+
+    let user_b = obj()
+    user_b.str_field("name", user_name)
+    if !invalid_user {
+        match linux_user_id(user_name) {
+            .Some(uid) => user_b.str_field("id", uid)
+            .None => ()
+        }
+    }
+
+    let original = "${format_syslog_ts(ts)} ${host.hostname} sshd[${sshd_pid}]: ${msg}"
+
+    let src = obj()
+    src.str_field("ip", src_ip)
+    src.str_field("address", src_ip)
+    src.u64_field("port", src_port.to_u64())
+    src.val_field("geo", ssh_src_geo())
+    src.val_field("as", ssh_src_as())
+
+    let dst = obj()
+    dst.str_field("ip", host_ip)
+    dst.str_field("address", host_ip)
+    dst.u64_field("port", 22)
+
+    let cid = community_id_v1(src_ip, host_ip, "tcp", src_port, 22) ?? ""
+    let net = obj()
+    net.str_field("transport", "tcp")
+    net.str_field("protocol", "ssh")
+    net.str_field("type", "ipv4")
+    net.str_field("direction", "inbound")
+    if !cid.is_empty() {
+        net.str_field("community_id", cid)
+    }
+
+    let svc = obj()
+    svc.str_field("type", "system")
+    svc.str_field("name", "sshd")
+
+    let proc = obj()
+    proc.str_field("name", "sshd")
+    proc.u64_field("pid", sshd_pid)
+    proc.str_field("executable", "/usr/sbin/sshd")
+
+    let ssh_obj = obj()
+    ssh_obj.str_field("method", "password")
+    ssh_obj.str_field("event", ssh_event)
+
+    let auth_obj = obj()
+    auth_obj.val_field("ssh", ssh_obj.build())
+
+    let sys_obj = obj()
+    sys_obj.val_field("auth", auth_obj.build())
+
+    let extra = obj()
+    extra.val_field("source", src.build())
+    extra.val_field("destination", dst.build())
+    extra.val_field("network", net.build())
+    extra.val_field("user", user_b.build())
+    extra.val_field("service", svc.build())
+    extra.val_field("process", proc.build())
+    extra.val_field("log", syslog_auth_obj(log_offset))
+    extra.val_field("system", sys_obj.build())
+    extra.str_field("message", msg)
+
+    let opts = EcsDocOptions {
+        kind: "event",
+        category: ["authentication"],
+        event_type: ["start"],
+        outcome: .Some(outcome.clone()),
+        action: .Some("ssh_login"),
+        stream: .Some(AUTH_STREAM),
+        module: .Some("system"),
+        original: .Some(original),
+        host_val: .Some(host_ecs(host)),
+        agent_val: .Some(agent_ecs(host, "filebeat")),
+        extra: extra.build(),
+    }
+    build_ecs_doc(ts, opts, mut rng)
+}
+
+/// Generates a synthetic SSH brute-force scenario: `count_fail` failed attempts,
+/// followed by an accepted password login and companion PAM session-opened event.
+pub fn gen_ssh_bruteforce(
+    count_fail: u64 = 12,
+    seed: Option<u64> = .None,
+    base_ts: std.time.Timestamp = ts_from_ms(1735689600000),
+) -> Vec<StreamEvent> {
+    let rng = seeded_rng(seed, ts_ns(base_ts))
+    let host = web_prod_01()
+    let out: Vec<StreamEvent> = []
+
+    let offsets_ms: Vec<i64> = []
+    let total_ms: i64 = 0
+    for _ in 0..count_fail {
+        let step_ms = rng.range_i64(1200, 4801)
+        total_ms += step_ms
+        offsets_ms.push(total_ms)
+    }
+    let pause_before_success_ms = rng.range_i64(3000, 7001)
+    let start_ts = ts_add_ms(base_ts, 0 - (total_ms + pause_before_success_ms + 200))
+
+    let log_offset = rng.range_u64(100000, 500001)
+    let invalid_candidates: [str; 5] = ["oracle", "git", "postgres", "test", "support"]
+
+    let cur_ts = start_ts
+    for i in 0..count_fail {
+        let delta = if i == 0 { offsets_ms[0] } else { offsets_ms[i] - offsets_ms[i - 1] }
+        cur_ts = ts_add_ms(cur_ts, delta)
+        let sshd_pid = rng.range_u64(15000, 32001)
+        let src_port = rng.range_u64(42000, 61001).to_u16()
+        let cutoff = if count_fail > 4 { count_fail - 4 } else { 0 }
+        let invalid_user = i < cutoff && rng.unit() < 0.35
+        let target_user = if invalid_user {
+            rng_choice_str(mut rng, invalid_candidates)
+        } else {
+            SSH_USER
+        }
+        let doc = build_ssh_event(
+            cur_ts,
+            host,
+            "failure",
+            SSH_SRC_IP,
+            src_port,
+            sshd_pid,
+            target_user,
+            invalid_user,
+            log_offset,
+            mut rng,
+        )
+        match get_path_str(doc, "event.original") {
+            .Some(orig) => log_offset += orig.len() + 1
+            .None => ()
+        }
+        out.push(StreamEvent { stream: AUTH_STREAM, doc: move doc })
+    }
+
+    // Accepted password login
+    let success_ts = ts_add_ms(cur_ts, pause_before_success_ms)
+    let success_pid = rng.range_u64(15000, 32001)
+    let success_port = rng.range_u64(42000, 61001).to_u16()
+    let success_doc = build_ssh_event(
+        success_ts,
+        host,
+        "success",
+        SSH_SRC_IP,
+        success_port,
+        success_pid,
+        SSH_USER,
+        false,
+        log_offset,
+        mut rng,
+    )
+    match get_path_str(success_doc, "event.original") {
+        .Some(orig) => log_offset += orig.len() + 1
+        .None => ()
+    }
+    out.push(StreamEvent { stream: AUTH_STREAM, doc: move success_doc })
+
+    // Companion PAM session opened event
+    let pam_ts = ts_add_ms(success_ts, 200)
+    let user_uid = linux_user_id(SSH_USER) ?? "1001"
+    let pam_msg = "pam_unix(sshd:session): session opened for user ${SSH_USER}(uid=${user_uid}) by (uid=0)"
+    let pam_original = "${format_syslog_ts(pam_ts)} ${host.hostname} sshd[${success_pid}]: ${pam_msg}"
+
+    let pam_user = obj()
+    pam_user.str_field("name", SSH_USER)
+    pam_user.str_field("id", user_uid)
+
+    let pam_svc = obj()
+    pam_svc.str_field("type", "system")
+    pam_svc.str_field("name", "sshd")
+
+    let pam_proc = obj()
+    pam_proc.str_field("name", "sshd")
+    pam_proc.u64_field("pid", success_pid)
+    pam_proc.str_field("executable", "/usr/sbin/sshd")
+
+    let pam_extra = obj()
+    pam_extra.val_field("user", pam_user.build())
+    pam_extra.val_field("service", pam_svc.build())
+    pam_extra.val_field("process", pam_proc.build())
+    pam_extra.val_field("log", syslog_auth_obj(log_offset))
+    pam_extra.str_field("message", pam_msg)
+
+    let pam_opts = EcsDocOptions {
+        kind: "event",
+        category: ["authentication", "session"],
+        event_type: ["start"],
+        outcome: .Some("success"),
+        action: .Some("ssh_login_session_opened"),
+        stream: .Some(AUTH_STREAM),
+        module: .Some("system"),
+        original: .Some(pam_original),
+        host_val: .Some(host_ecs(host)),
+        agent_val: .Some(agent_ecs(host, "filebeat")),
+        extra: pam_extra.build(),
+    }
+    let pam_doc = build_ecs_doc(pam_ts, pam_opts, mut rng)
+    out.push(StreamEvent { stream: AUTH_STREAM, doc: move pam_doc })
+    out
+}

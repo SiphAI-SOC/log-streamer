@@ -1,0 +1,701 @@
+namespace siphai_log_streamer
+
+fn gen_baseline_auth_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> StreamEvent {
+    let lhosts = linux_hosts()
+    let host_idx = rng.below(lhosts.len())
+    let host = lhosts[host_idx]
+    let host_ip = host.ip[0]
+    let users: [str; 3] = ["admin", "deploy", "ubuntu"]
+    let user_key = rng_choice_str(mut rng, users)
+    let user_id = linux_user_id(user_key) ?? "1001"
+    let pid = rng.range_u64(2000, 31001)
+
+    if rng.unit() < 0.7 {
+        let bastion = bastion_01()
+        let src_ip = if host.hostname != bastion.hostname {
+            bastion.ip[0].clone()
+        } else {
+            let last = rng.range_u64(10, 61)
+            "10.0.30.${last}"
+        }
+        let src_port = rng.range_u64(42000, 61001).to_u16()
+        let msg = "Accepted publickey for ${user_key} from ${src_ip} port ${src_port} ssh2: ED25519 SHA256:x7K2p9mQ1rT4vW8z"
+        let original = "${format_syslog_ts(ts)} ${host.hostname} sshd[${pid}]: ${msg}"
+
+        let src = obj()
+        src.str_field("ip", src_ip)
+        src.str_field("address", src_ip)
+        src.u64_field("port", src_port.to_u64())
+
+        let dst = obj()
+        dst.str_field("ip", host_ip)
+        dst.str_field("address", host_ip)
+        dst.u64_field("port", 22)
+
+        let cid = community_id_v1(src_ip, host_ip, "tcp", src_port, 22) ?? ""
+        let net = obj()
+        net.str_field("transport", "tcp")
+        net.str_field("protocol", "ssh")
+        net.str_field("type", "ipv4")
+        net.str_field("direction", "internal")
+        if !cid.is_empty() {
+            net.str_field("community_id", cid)
+        }
+
+        let usr = obj()
+        usr.str_field("name", user_key)
+        usr.str_field("id", user_id)
+
+        let svc = obj()
+        svc.str_field("type", "system")
+        svc.str_field("name", "sshd")
+
+        let proc = obj()
+        proc.str_field("name", "sshd")
+        proc.u64_field("pid", pid)
+        proc.str_field("executable", "/usr/sbin/sshd")
+
+        let log_b = obj()
+        let lf = obj()
+        lf.str_field("path", "/var/log/auth.log")
+        let fac = obj()
+        fac.u64_field("code", 4)
+        fac.str_field("name", "auth")
+        let sev = obj()
+        sev.u64_field("code", 6)
+        sev.str_field("name", "informational")
+        let sl = obj()
+        sl.val_field("facility", fac.build())
+        sl.val_field("severity", sev.build())
+        sl.u64_field("priority", 38)
+        log_b.val_field("file", lf.build())
+        log_b.u64_field("offset", rng.range_u64(10000, 900001))
+        log_b.val_field("syslog", sl.build())
+
+        let ssh_b = obj()
+        ssh_b.str_field("method", "publickey")
+        ssh_b.str_field("event", "Accepted")
+        let auth_b = obj()
+        auth_b.val_field("ssh", ssh_b.build())
+        let sys_b = obj()
+        sys_b.val_field("auth", auth_b.build())
+
+        let extra = obj()
+        extra.val_field("source", src.build())
+        extra.val_field("destination", dst.build())
+        extra.val_field("network", net.build())
+        extra.val_field("user", usr.build())
+        extra.val_field("service", svc.build())
+        extra.val_field("process", proc.build())
+        extra.val_field("log", log_b.build())
+        extra.val_field("system", sys_b.build())
+        extra.str_field("message", msg)
+
+        let opts = EcsDocOptions {
+            kind: "event",
+            category: ["authentication"],
+            event_type: ["start"],
+            outcome: .Some("success"),
+            action: .Some("ssh_login"),
+            stream: .Some(AUTH_STREAM),
+            module: .Some("system"),
+            original: .Some(original),
+            host_val: .Some(host_ecs(host)),
+            agent_val: .Some(agent_ecs(host, "filebeat")),
+            extra: extra.build(),
+        }
+        return StreamEvent { stream: AUTH_STREAM, doc: build_ecs_doc(ts, opts, mut rng) }
+    }
+
+    // Sudo execution
+    let cmds: [str; 3] = [
+        "/usr/bin/systemctl status nginx",
+        "/usr/bin/apt-get update",
+        "/usr/bin/journalctl -n 50 --no-pager",
+    ]
+    let cmd = rng_choice_str(mut rng, cmds)
+    let msg = "${user_key} : TTY=pts/0 ; PWD=/home/${user_key} ; USER=root ; COMMAND=${cmd}"
+    let original = "${format_syslog_ts(ts)} ${host.hostname} sudo[${pid}]: ${msg}"
+
+    let tgt = obj()
+    tgt.str_field("name", "root")
+    tgt.str_field("id", "0")
+
+    let usr = obj()
+    usr.str_field("name", user_key)
+    usr.str_field("id", user_id)
+    usr.val_field("target", tgt.build())
+
+    let svc = obj()
+    svc.str_field("type", "system")
+    svc.str_field("name", "sudo")
+
+    let proc = obj()
+    proc.str_field("name", "sudo")
+    proc.u64_field("pid", pid)
+    proc.str_field("executable", "/usr/bin/sudo")
+
+    let lf = obj()
+    lf.str_field("path", "/var/log/auth.log")
+    let fac = obj()
+    fac.u64_field("code", 10)
+    fac.str_field("name", "authpriv")
+    let sev = obj()
+    sev.u64_field("code", 5)
+    sev.str_field("name", "notice")
+    let sl = obj()
+    sl.val_field("facility", fac.build())
+    sl.val_field("severity", sev.build())
+    sl.u64_field("priority", 85)
+    let log_b = obj()
+    log_b.val_field("file", lf.build())
+    log_b.u64_field("offset", rng.range_u64(10000, 900001))
+    log_b.val_field("syslog", sl.build())
+
+    let sudo_b = obj()
+    sudo_b.str_field("command", cmd)
+    sudo_b.str_field("user", "root")
+    sudo_b.str_field("pwd", "/home/${user_key}")
+    sudo_b.str_field("tty", "pts/0")
+    let auth_b = obj()
+    auth_b.val_field("sudo", sudo_b.build())
+    let sys_b = obj()
+    sys_b.val_field("auth", auth_b.build())
+
+    let extra = obj()
+    extra.val_field("user", usr.build())
+    extra.val_field("service", svc.build())
+    extra.val_field("process", proc.build())
+    extra.val_field("log", log_b.build())
+    extra.val_field("system", sys_b.build())
+    extra.str_field("message", msg)
+
+    let opts = EcsDocOptions {
+        kind: "event",
+        category: ["authentication", "iam"],
+        event_type: ["start"],
+        outcome: .Some("success"),
+        action: .Some("sudo"),
+        stream: .Some(AUTH_STREAM),
+        module: .Some("system"),
+        original: .Some(original),
+        host_val: .Some(host_ecs(host)),
+        agent_val: .Some(agent_ecs(host, "filebeat")),
+        extra: extra.build(),
+    }
+    StreamEvent { stream: AUTH_STREAM, doc: build_ecs_doc(ts, opts, mut rng) }
+}
+
+fn gen_baseline_process_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> StreamEvent {
+    let hosts = all_hosts()
+    let host_idx = rng.below(hosts.len())
+    let host = hosts[host_idx]
+    let pid = rng.range_u64(1200, 28001)
+
+    if host.os.os_type == "windows" {
+        let pick = rng.below(5)
+        let wusers: [str; 2] = ["jdoe", "asmith"]
+        let user_key = if pick == 3 { "SYSTEM" } else { rng_choice_str(mut rng, wusers) }
+
+        let name = if pick == 0 {
+            "chrome.exe"
+        } else if pick == 1 {
+            "Code.exe"
+        } else if pick == 2 {
+            "git.exe"
+        } else if pick == 3 {
+            "svchost.exe"
+        } else {
+            "Teams.exe"
+        }
+        let exe = if pick == 0 {
+            "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+        } else if pick == 1 {
+            "C:\\Users\\${user_key}\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe"
+        } else if pick == 2 {
+            "C:\\Program Files\\Git\\cmd\\git.exe"
+        } else if pick == 3 {
+            "C:\\Windows\\System32\\svchost.exe"
+        } else {
+            "C:\\Users\\${user_key}\\AppData\\Local\\Microsoft\\WindowsApps\\ms-teams.exe"
+        }
+        let args: Vec<str> = if pick == 0 {
+            [exe.clone(), "--profile-directory=Default"]
+        } else if pick == 1 {
+            [exe.clone(), "."]
+        } else if pick == 2 {
+            [exe.clone(), "status"]
+        } else if pick == 3 {
+            [exe.clone(), "-k", "netsvcs", "-p"]
+        } else {
+            [exe.clone()]
+        }
+        let work_dir = if pick == 0 {
+            "C:\\Users\\${user_key}\\Desktop"
+        } else if pick == 1 || pick == 2 {
+            "C:\\Users\\${user_key}\\source\\repos"
+        } else if pick == 3 {
+            "C:\\Windows\\System32"
+        } else {
+            "C:\\Users\\${user_key}"
+        }
+        let p_name = if pick == 2 { "Code.exe" } else if pick == 3 { "services.exe" } else { "explorer.exe" }
+        let p_exe = if pick == 2 {
+            "C:\\Users\\${user_key}\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe"
+        } else if pick == 3 {
+            "C:\\Windows\\System32\\services.exe"
+        } else {
+            "C:\\Windows\\explorer.exe"
+        }
+        let p_cmd = if pick == 2 { "Code.exe" } else if pick == 3 { "C:\\Windows\\system32\\services.exe" } else { "C:\\Windows\\Explorer.EXE" }
+        let p_pid: u64 = if pick == 2 { 5120 } else if pick == 3 { 688 } else { 1024 }
+        let subject = if pick == 0 { "Google LLC" } else if pick == 2 { "Johannes Schindelin" } else if pick == 3 { "Microsoft Windows" } else { "Microsoft Corporation" }
+        let pe_orig = if pick == 0 { "chrome.exe" } else if pick == 1 { "Code.exe" } else if pick == 2 { "git.exe" } else if pick == 3 { "svchost.exe" } else { "ms-teams.exe" }
+        let pe_company = if pick == 0 { "Google LLC" } else if pick == 2 { "The Git Development Community" } else { "Microsoft Corporation" }
+
+        let parent_start = ts_add_ms(ts, 0 - rng.range_i64(2, 91) * 60000)
+        let parent_args = p_cmd.split(" ")
+
+        let sig = obj()
+        sig.bool_field("exists", true)
+        sig.bool_field("trusted", true)
+        sig.str_field("subject_name", subject)
+        sig.str_field("status", "trusted")
+
+        let pe = obj()
+        pe.str_field("original_file_name", pe_orig)
+        pe.str_field("company", pe_company)
+
+        let par = obj()
+        par.u64_field("pid", p_pid)
+        par.str_field("entity_id", make_entity_id("${host.id}:${p_pid}:${p_name}"))
+        par.str_field("name", p_name)
+        par.str_field("executable", p_exe)
+        par.str_field("command_line", p_cmd)
+        par.u64_field("args_count", parent_args.len())
+        par.val_field("args", list_from_vec_str(parent_args))
+        par.str_field("start", format_ts(parent_start))
+
+        let proc = obj()
+        proc.u64_field("pid", pid)
+        proc.str_field("entity_id", make_entity_id("${host.id}:${pid}:${exe}"))
+        proc.str_field("name", name)
+        proc.str_field("executable", exe)
+        proc.str_field("command_line", std.text.join(args, " "))
+        proc.u64_field("args_count", args.len())
+        proc.val_field("args", list_from_vec_str(args))
+        proc.str_field("working_directory", work_dir)
+        proc.str_field("start", format_ts(ts))
+        proc.val_field("hash", deterministic_hashes(exe))
+        proc.val_field("code_signature", sig.build())
+        proc.val_field("pe", pe.build())
+        proc.val_field("parent", par.build())
+
+        let extra = obj()
+        extra.val_field("process", proc.build())
+        match windows_user_ecs(user_key) {
+            .Some(u) => extra.val_field("user", move u)
+            .None => ()
+        }
+
+        let opts = EcsDocOptions {
+            kind: "event",
+            category: ["process"],
+            event_type: ["start"],
+            outcome: .Some("success"),
+            action: .Some("start"),
+            stream: .Some(PROC_STREAM),
+            module: .Some("endpoint"),
+            original: .None,
+            host_val: .Some(host_ecs(host)),
+            agent_val: .Some(agent_ecs(host, "endpoint")),
+            extra: extra.build(),
+        }
+        return StreamEvent { stream: PROC_STREAM, doc: build_ecs_doc(ts, opts, mut rng) }
+    }
+
+    // Linux process
+    let pick = rng.below(6)
+    let name = if pick == 0 {
+        "nginx"
+    } else if pick == 1 {
+        "python3"
+    } else if pick == 2 {
+        "systemd-journald"
+    } else if pick == 3 {
+        "tar"
+    } else if pick == 4 {
+        "cron"
+    } else {
+        "sshd"
+    }
+    let exe = if pick == 0 {
+        "/usr/sbin/nginx"
+    } else if pick == 1 {
+        "/usr/bin/python3.11"
+    } else if pick == 2 {
+        "/lib/systemd/systemd-journald"
+    } else if pick == 3 {
+        "/usr/bin/tar"
+    } else if pick == 4 {
+        "/usr/sbin/cron"
+    } else {
+        "/usr/sbin/sshd"
+    }
+    let args: Vec<str> = if pick == 0 {
+        ["/usr/sbin/nginx", "-g", "daemon on; master_process on;"]
+    } else if pick == 1 {
+        ["/usr/bin/python3.11", "/opt/siphai/healthcheck.py"]
+    } else if pick == 2 {
+        ["/lib/systemd/systemd-journald"]
+    } else if pick == 3 {
+        ["/usr/bin/tar", "-czf", "/var/backups/app.tar.gz", "/var/log/app"]
+    } else if pick == 4 {
+        ["/usr/sbin/cron", "-f"]
+    } else {
+        ["/usr/sbin/sshd", "-D"]
+    }
+    let work_dir = if pick == 1 { "/opt/siphai" } else if pick == 3 { "/var/backups" } else { "/" }
+    let user_key = if pick == 1 { "deploy" } else if pick == 3 { "admin" } else { "root" }
+    let p_name = if pick == 1 { "cron" } else if pick == 3 { "bash" } else { "systemd" }
+    let p_exe = if pick == 1 { "/usr/sbin/cron" } else if pick == 3 { "/usr/bin/bash" } else { "/lib/systemd/systemd" }
+    let p_cmd = if pick == 1 { "/usr/sbin/cron -f" } else if pick == 3 { "/usr/bin/bash -l" } else { "/sbin/init" }
+    let p_pid: u64 = if pick == 1 { 812 } else if pick == 3 { 2418 } else { 1 }
+    let parent_start = ts_add_ms(ts, 0 - rng.range_i64(5, 181) * 60000)
+    let parent_args = p_cmd.split(" ")
+
+    let par = obj()
+    par.u64_field("pid", p_pid)
+    par.str_field("entity_id", make_entity_id("${host.id}:${p_pid}:${p_name}"))
+    par.str_field("name", p_name)
+    par.str_field("executable", p_exe)
+    par.str_field("command_line", p_cmd)
+    par.u64_field("args_count", parent_args.len())
+    par.val_field("args", list_from_vec_str(parent_args))
+    par.str_field("start", format_ts(parent_start))
+
+    let proc = obj()
+    proc.u64_field("pid", pid)
+    proc.str_field("entity_id", make_entity_id("${host.id}:${pid}:${exe}"))
+    proc.str_field("name", name)
+    proc.str_field("executable", exe)
+    proc.str_field("command_line", std.text.join(args, " "))
+    proc.u64_field("args_count", args.len())
+    proc.val_field("args", list_from_vec_str(args))
+    proc.str_field("working_directory", work_dir)
+    proc.str_field("start", format_ts(ts))
+    proc.val_field("hash", deterministic_hashes(exe))
+    proc.val_field("parent", par.build())
+
+    let extra = obj()
+    extra.val_field("process", proc.build())
+    match linux_user_ecs(user_key) {
+        .Some(u) => extra.val_field("user", move u)
+        .None => ()
+    }
+
+    let opts = EcsDocOptions {
+        kind: "event",
+        category: ["process"],
+        event_type: ["start"],
+        outcome: .Some("success"),
+        action: .Some("exec"),
+        stream: .Some(PROC_STREAM),
+        module: .Some("endpoint"),
+        original: .None,
+        host_val: .Some(host_ecs(host)),
+        agent_val: .Some(agent_ecs(host, "endpoint")),
+        extra: extra.build(),
+    }
+    StreamEvent { stream: PROC_STREAM, doc: build_ecs_doc(ts, opts, mut rng) }
+}
+
+fn gen_baseline_network_event(ts: std.time.Timestamp, mut rng: std.rand.Rng) -> StreamEvent {
+    let kind_idx = rng.below(3)
+    if kind_idx == 2 {
+        // PostgreSQL internal traffic app-prod-02 -> db-prod-01:5432
+        let host = app_prod_02()
+        let db = db_prod_01()
+        let host_ip = host.ip[0]
+        let dst_ip = db.ip[0]
+        let src_port = rng.range_u64(42000, 61001).to_u16()
+        let src_bytes = rng.range_u64(320, 4201)
+        let dst_bytes = rng.range_u64(480, 18001)
+        let src_packets = rng.range_u64(5, 23)
+        let dst_packets = rng.range_u64(5, 29)
+
+        let src = obj()
+        src.str_field("ip", host_ip)
+        src.str_field("address", host_ip)
+        src.u64_field("port", src_port.to_u64())
+        src.u64_field("bytes", src_bytes)
+        src.u64_field("packets", src_packets)
+
+        let dst = obj()
+        dst.str_field("ip", dst_ip)
+        dst.str_field("address", dst_ip)
+        dst.u64_field("port", 5432)
+        dst.str_field("domain", db.name)
+        dst.u64_field("bytes", dst_bytes)
+        dst.u64_field("packets", dst_packets)
+
+        let cid = community_id_v1(host_ip, dst_ip, "tcp", src_port, 5432) ?? ""
+        let net = obj()
+        net.str_field("direction", "internal")
+        net.str_field("transport", "tcp")
+        net.str_field("protocol", "pgsql")
+        net.str_field("type", "ipv4")
+        net.u64_field("bytes", src_bytes + dst_bytes)
+        net.u64_field("packets", src_packets + dst_packets)
+        if !cid.is_empty() {
+            net.str_field("community_id", cid)
+        }
+
+        let proc = obj()
+        proc.u64_field("pid", 1840)
+        proc.str_field("entity_id", make_entity_id("${host.id}:1840:python3"))
+        proc.str_field("name", "python3")
+        proc.str_field("executable", "/usr/bin/python3.11")
+
+        let usr = obj()
+        usr.str_field("name", "deploy")
+        usr.str_field("id", "1002")
+
+        let extra = obj()
+        extra.val_field("source", src.build())
+        extra.val_field("destination", dst.build())
+        extra.val_field("network", net.build())
+        extra.val_field("process", proc.build())
+        extra.val_field("user", usr.build())
+
+        let opts = EcsDocOptions {
+            kind: "event",
+            category: ["network"],
+            event_type: ["connection", "start"],
+            outcome: .Some("success"),
+            action: .Some("connection_attempted"),
+            stream: .Some(NET_STREAM),
+            module: .Some("endpoint"),
+            original: .None,
+            host_val: .Some(host_ecs(host)),
+            agent_val: .Some(agent_ecs(host, "endpoint")),
+            extra: extra.build(),
+        }
+        return StreamEvent { stream: NET_STREAM, doc: build_ecs_doc(ts, opts, mut rng) }
+    }
+
+    let hosts = all_hosts()
+    let host_idx = rng.below(hosts.len())
+    let host = hosts[host_idx]
+    let host_ip = host.ip[0]
+    let src_port = rng.range_u64(49152, 65001).to_u16()
+    let is_dns = kind_idx == 1
+
+    let proc_name = if host.os.os_type == "windows" {
+        if is_dns { "svchost.exe" } else { "chrome.exe" }
+    } else {
+        if is_dns { "systemd-resolved" } else { "curl" }
+    }
+    let proc_exe = if host.os.os_type == "windows" {
+        if is_dns {
+            "C:\\Windows\\System32\\svchost.exe"
+        } else {
+            "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+        }
+    } else {
+        if is_dns {
+            "/lib/systemd/systemd-resolved"
+        } else {
+            "/usr/bin/curl"
+        }
+    }
+    let pid = rng.range_u64(1200, 22001)
+    let proc = obj()
+    proc.u64_field("pid", pid)
+    proc.str_field("entity_id", make_entity_id("${host.id}:${pid}:${proc_name}"))
+    proc.str_field("name", proc_name)
+    proc.str_field("executable", proc_exe)
+
+    let usr_val = if host.os.os_type == "windows" {
+        let wusers: [str; 2] = ["jdoe", "asmith"]
+        let uk = rng_choice_str(mut rng, wusers)
+        windows_user_ecs(uk) ?? obj().build()
+    } else {
+        let lusers: [str; 3] = ["deploy", "admin", "ubuntu"]
+        let uk = rng_choice_str(mut rng, lusers)
+        let ub = obj()
+        ub.str_field("name", uk)
+        ub.str_field("id", linux_user_id(uk) ?? "1001")
+        ub.build()
+    }
+
+    if is_dns {
+        let qnames: [str; 5] = [
+            "api.github.com",
+            "packages.ubuntu.com",
+            "login.microsoftonline.com",
+            "db-prod-01.corp.siphai.internal",
+            "pypi.org",
+        ]
+        let qname = rng_choice_str(mut rng, qnames)
+        let dst_ip = "10.0.1.2"
+        let src_bytes = rng.range_u64(58, 97)
+        let dst_bytes = rng.range_u64(90, 241)
+
+        let src = obj()
+        src.str_field("ip", host_ip)
+        src.str_field("address", host_ip)
+        src.u64_field("port", src_port.to_u64())
+        src.u64_field("bytes", src_bytes)
+        src.u64_field("packets", 1)
+
+        let dst = obj()
+        dst.str_field("ip", dst_ip)
+        dst.str_field("address", dst_ip)
+        dst.u64_field("port", 53)
+        dst.u64_field("bytes", dst_bytes)
+        dst.u64_field("packets", 1)
+
+        let cid = community_id_v1(host_ip, dst_ip, "udp", src_port, 53) ?? ""
+        let net = obj()
+        net.str_field("direction", "internal")
+        net.str_field("transport", "udp")
+        net.str_field("protocol", "dns")
+        net.str_field("type", "ipv4")
+        net.u64_field("bytes", src_bytes + dst_bytes)
+        net.u64_field("packets", 2)
+        if !cid.is_empty() {
+            net.str_field("community_id", cid)
+        }
+
+        let q = obj()
+        q.str_field("name", qname)
+        q.str_field("type", "A")
+        q.str_field("class", "IN")
+
+        let dns = obj()
+        dns.str_field("id", "${rng.range_u64(1, 65536)}")
+        dns.str_field("type", "query")
+        dns.val_field("question", q.build())
+
+        let extra = obj()
+        extra.val_field("source", src.build())
+        extra.val_field("destination", dst.build())
+        extra.val_field("network", net.build())
+        extra.val_field("dns", dns.build())
+        extra.val_field("process", proc.build())
+        extra.val_field("user", move usr_val)
+
+        let opts = EcsDocOptions {
+            kind: "event",
+            category: ["network"],
+            event_type: ["connection", "protocol"],
+            outcome: .Some("success"),
+            action: .Some("dns_query"),
+            stream: .Some(NET_STREAM),
+            module: .Some("endpoint"),
+            original: .None,
+            host_val: .Some(host_ecs(host)),
+            agent_val: .Some(agent_ecs(host, "endpoint")),
+            extra: extra.build(),
+        }
+        return StreamEvent { stream: NET_STREAM, doc: build_ecs_doc(ts, opts, mut rng) }
+    }
+
+    // Outbound HTTPS/TLS
+    let target_idx = rng.below(4)
+    let dst_ip = if target_idx == 0 {
+        "140.82.121.6"
+    } else if target_idx == 1 {
+        "91.189.91.81"
+    } else if target_idx == 2 {
+        "20.190.159.0"
+    } else {
+        "151.101.64.223"
+    }
+    let dst_domain = if target_idx == 0 {
+        "api.github.com"
+    } else if target_idx == 1 {
+        "packages.ubuntu.com"
+    } else if target_idx == 2 {
+        "login.microsoftonline.com"
+    } else {
+        "pypi.org"
+    }
+    let src_bytes = rng.range_u64(450, 3201)
+    let dst_bytes = rng.range_u64(1200, 28001)
+    let src_packets = rng.range_u64(6, 19)
+    let dst_packets = rng.range_u64(8, 33)
+
+    let src = obj()
+    src.str_field("ip", host_ip)
+    src.str_field("address", host_ip)
+    src.u64_field("port", src_port.to_u64())
+    src.u64_field("bytes", src_bytes)
+    src.u64_field("packets", src_packets)
+
+    let dst = obj()
+    dst.str_field("ip", dst_ip)
+    dst.str_field("address", dst_ip)
+    dst.u64_field("port", 443)
+    dst.str_field("domain", dst_domain)
+    dst.u64_field("bytes", dst_bytes)
+    dst.u64_field("packets", dst_packets)
+
+    let cid = community_id_v1(host_ip, dst_ip, "tcp", src_port, 443) ?? ""
+    let net = obj()
+    net.str_field("direction", "outbound")
+    net.str_field("transport", "tcp")
+    net.str_field("protocol", "tls")
+    net.str_field("type", "ipv4")
+    net.u64_field("bytes", src_bytes + dst_bytes)
+    net.u64_field("packets", src_packets + dst_packets)
+    if !cid.is_empty() {
+        net.str_field("community_id", cid)
+    }
+
+    let extra = obj()
+    extra.val_field("source", src.build())
+    extra.val_field("destination", dst.build())
+    extra.val_field("network", net.build())
+    extra.val_field("process", proc.build())
+    extra.val_field("user", move usr_val)
+
+    let opts = EcsDocOptions {
+        kind: "event",
+        category: ["network"],
+        event_type: ["connection", "start"],
+        outcome: .Some("success"),
+        action: .Some("connection_attempted"),
+        stream: .Some(NET_STREAM),
+        module: .Some("endpoint"),
+        original: .None,
+        host_val: .Some(host_ecs(host)),
+        agent_val: .Some(agent_ecs(host, "endpoint")),
+        extra: extra.build(),
+    }
+    StreamEvent { stream: NET_STREAM, doc: build_ecs_doc(ts, opts, mut rng) }
+}
+
+/// Generates `n` realistic baseline background events across auth, process, and network streams.
+pub fn gen_baseline(
+    n: u64 = 20,
+    seed: Option<u64> = .None,
+    base_ts: std.time.Timestamp = ts_from_ms(1735689600000),
+) -> Vec<StreamEvent> {
+    let rng = seeded_rng(seed, ts_ns(base_ts))
+    let out: Vec<StreamEvent> = Vec.with_capacity(n)
+    for _ in 0..n {
+        let ts = ts_add_ms(base_ts, 0 - rng.range_i64(0, 300001))
+        let kind = rng.below(3)
+        let ev = if kind == 0 {
+            gen_baseline_auth_event(ts, mut rng)
+        } else if kind == 1 {
+            gen_baseline_process_event(ts, mut rng)
+        } else {
+            gen_baseline_network_event(ts, mut rng)
+        }
+        out.push(move ev)
+    }
+    out
+}

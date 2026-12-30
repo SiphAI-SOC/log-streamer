@@ -1,0 +1,128 @@
+namespace siphai_log_streamer
+
+pub const NET_STREAM: str = "logs-endpoint.events.network-default"
+
+const C2_DST_IP: str = "203.0.113.77"
+const C2_DST_DOMAIN: str = "cdn-update.evil.example"
+
+fn c2_dst_geo() -> std.json.Value {
+    let loc = obj()
+    loc.f64_field("lat", 52.3676)
+    loc.f64_field("lon", 4.9041)
+
+    let g = obj()
+    g.str_field("country_iso_code", "NL")
+    g.str_field("country_name", "Netherlands")
+    g.str_field("city_name", "Amsterdam")
+    g.str_field("continent_name", "Europe")
+    g.val_field("location", loc.build())
+    g.build()
+}
+
+fn c2_dst_as() -> std.json.Value {
+    let org = obj()
+    org.str_field("name", "Bulletproof Transit BV")
+
+    let a = obj()
+    a.u64_field("number", 64512)
+    a.val_field("organization", org.build())
+    a.build()
+}
+
+/// Generates synthetic outbound C2 beacon events correlating with the encoded PowerShell process.
+pub fn gen_c2_beacon(
+    beacons: u64 = 6,
+    seed: Option<u64> = .None,
+    base_ts: std.time.Timestamp = ts_from_ms(1735689600000),
+) -> Vec<StreamEvent> {
+    let rng = seeded_rng(seed, ts_ns(base_ts))
+    let host = workstation_07()
+    let host_ip = host.ip[0]
+    let out: Vec<StreamEvent> = []
+
+    let gap_count = if beacons > 0 { beacons - 1 } else { 0 }
+    let intervals_ms: Vec<i64> = []
+    let total_ms: i64 = 0
+    for _ in 0..gap_count {
+        let jitter = (30000.0 * (0.85 + rng.unit() * 0.30)).to_i64()
+        intervals_ms.push(jitter)
+        total_ms += jitter
+    }
+    let cur_ts = ts_add_ms(base_ts, 0 - total_ms)
+
+    for i in 0..beacons {
+        if i > 0 {
+            cur_ts = ts_add_ms(cur_ts, intervals_ms[i - 1])
+        }
+        let dst_port: u16 = if (i % 2) == 0 { 4444 } else { 8443 }
+        let protocol = if dst_port == 8443 { "tls" } else { "http" }
+        let src_port = rng.range_u64(49152, 65001).to_u16()
+
+        let src_bytes = rng.range_u64(240, 681)
+        let dst_bytes = rng.range_u64(180, 1451)
+        let src_packets = rng.range_u64(4, 10)
+        let dst_packets = rng.range_u64(4, 11)
+
+        let src = obj()
+        src.str_field("ip", host_ip)
+        src.str_field("address", host_ip)
+        src.u64_field("port", src_port.to_u64())
+        src.u64_field("bytes", src_bytes)
+        src.u64_field("packets", src_packets)
+
+        let dst = obj()
+        dst.str_field("ip", C2_DST_IP)
+        dst.str_field("address", C2_DST_IP)
+        dst.u64_field("port", dst_port.to_u64())
+        dst.str_field("domain", C2_DST_DOMAIN)
+        dst.u64_field("bytes", dst_bytes)
+        dst.u64_field("packets", dst_packets)
+        dst.val_field("geo", c2_dst_geo())
+        dst.val_field("as", c2_dst_as())
+
+        let cid = community_id_v1(host_ip, C2_DST_IP, "tcp", src_port, dst_port) ?? ""
+        let net = obj()
+        net.str_field("direction", "outbound")
+        net.str_field("transport", "tcp")
+        net.str_field("protocol", protocol)
+        net.str_field("type", "ipv4")
+        net.u64_field("bytes", src_bytes + dst_bytes)
+        net.u64_field("packets", src_packets + dst_packets)
+        if !cid.is_empty() {
+            net.str_field("community_id", cid)
+        }
+
+        let proc = obj()
+        proc.u64_field("pid", POWERSHELL_PID)
+        proc.str_field("entity_id", powershell_entity_id())
+        proc.str_field("name", "powershell.exe")
+        proc.str_field("executable", POWERSHELL_EXE)
+
+        let extra = obj()
+        extra.val_field("source", src.build())
+        extra.val_field("destination", dst.build())
+        extra.val_field("network", net.build())
+        extra.val_field("process", proc.build())
+        match windows_user_ecs("jdoe") {
+            .Some(u) => extra.val_field("user", move u)
+            .None => ()
+        }
+
+        let opts = EcsDocOptions {
+            kind: "event",
+            category: ["network"],
+            event_type: ["connection", "start"],
+            outcome: .Some("success"),
+            action: .Some("connection_attempted"),
+            stream: .Some(NET_STREAM),
+            module: .Some("endpoint"),
+            original: .None,
+            host_val: .Some(host_ecs(host)),
+            agent_val: .Some(agent_ecs(host, "endpoint")),
+            extra: extra.build(),
+        }
+        let doc = build_ecs_doc(cur_ts, opts, mut rng)
+        out.push(StreamEvent { stream: NET_STREAM, doc: move doc })
+    }
+    out
+}

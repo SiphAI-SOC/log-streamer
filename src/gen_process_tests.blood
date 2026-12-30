@@ -1,0 +1,49 @@
+namespace siphai_log_streamer
+
+test "suspicious process generator OS consistent and valid" {
+    let events = gen_powershell(.Some(11), ts_from_ms(1735689600000))
+    assert events.len() == 2
+
+    for i in 0..events.len() {
+        let ev = events[i]
+        assert ev.stream == PROC_STREAM
+        validate_ecs_doc(ev.doc, .Some(ev.stream.clone()))?
+        assert get_path_str(ev.doc, "ecs.version") == .Some("9.6.0")
+        assert get_path_str(ev.doc, "agent.type") == .Some("endpoint")
+        assert get_path(ev.doc, "process.hash").is_some()
+        assert get_path_str(ev.doc, "process.entity_id").is_some()
+        assert get_path(ev.doc, "process.parent").is_some()
+    }
+
+    let win_doc = events[0].doc
+    assert get_path_str(win_doc, "host.os.type") == .Some("windows")
+    assert get_path_str(win_doc, "process.name") == .Some("powershell.exe")
+    assert get_path_str(win_doc, "process.entity_id") == .Some(powershell_entity_id())
+    assert get_path_bool(win_doc, "process.code_signature.trusted") == .Some(true)
+    assert get_path_str(win_doc, "process.pe.original_file_name") == .Some("PowerShell.EXE")
+    let uid = get_path_str(win_doc, "user.id") ?? ""
+    assert uid.starts_with("S-1-5-21-")
+
+    // Decode UTF-16LE base64 payload from process.args[6]
+    let enc_val = match get_path(win_doc, "process.args") {
+        .Some(v) => {
+            match v.at_view(6) {
+                .Some(item) => item.as_str() ?? ""
+                .None => ""
+            }
+        }
+        .None => ""
+    }
+    let decoded = decode_b64_utf16le(enc_val)?
+    assert decoded.contains("DownloadString")
+    assert decoded.contains("IEX")
+
+    let linux_doc = events[1].doc
+    assert get_path_str(linux_doc, "host.os.type") == .Some("linux")
+    assert get_path_str(linux_doc, "process.name") == .Some("bash")
+    assert get_path_str(linux_doc, "process.executable") == .Some("/usr/bin/bash")
+    let cmd = get_path_str(linux_doc, "process.command_line") ?? ""
+    assert cmd.contains("curl")
+    assert cmd.contains("| sh")
+    assert get_path_str(linux_doc, "user.name") == .Some("deploy")
+}

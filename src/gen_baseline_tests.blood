@@ -1,0 +1,54 @@
+namespace siphai_log_streamer
+
+test "baseline generator all valid and varied" {
+    let events = gen_baseline(100, .Some(123), ts_from_ms(1735689600000))
+    assert events.len() == 100
+
+    let streams: Set<str> = Set.new()
+    let os_types: Set<str> = Set.new()
+
+    for i in 0..events.len() {
+        let ev = events[i]
+        validate_ecs_doc(ev.doc, .Some(ev.stream.clone()))?
+        let _ = streams.insert(ev.stream.clone())
+        match get_path_str(ev.doc, "host.os.type") {
+            .Some(ot) => {
+                let _ = os_types.insert(ot)
+            }
+            .None => assert false
+        }
+
+        // Never emit bash with parent pid 1
+        if get_path_str(ev.doc, "process.name") == .Some("bash") {
+            assert get_path_u64(ev.doc, "process.parent.pid") != .Some(1)
+        }
+
+        // Never put transport protocol in network.protocol
+        match get_path_str(ev.doc, "network.protocol") {
+            .Some(pr) => {
+                assert pr != "tcp" && pr != "udp" && pr != "icmp"
+            }
+            .None => ()
+        }
+
+        // Auth events are always Linux + filebeat
+        if ev.stream == AUTH_STREAM {
+            assert get_path_str(ev.doc, "host.os.type") == .Some("linux")
+            assert get_path_str(ev.doc, "agent.type") == .Some("filebeat")
+        }
+    }
+
+    assert streams.contains(AUTH_STREAM)
+    assert streams.contains(PROC_STREAM)
+    assert streams.contains(NET_STREAM)
+    assert streams.len() == 3
+    assert os_types.contains("linux")
+    assert os_types.contains("windows")
+    assert os_types.len() == 2
+}
+
+test "baseline generator distinct batches for distinct base_ts" {
+    let b1 = gen_baseline(5, .None, ts_from_ms(1735689600000))
+    let b2 = gen_baseline(5, .None, ts_from_ms(1735689601000))
+    assert get_path_str(b1[0].doc, "event.id") != get_path_str(b2[0].doc, "event.id")
+}
