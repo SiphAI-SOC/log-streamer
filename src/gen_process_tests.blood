@@ -45,5 +45,6 @@ test "suspicious process generator OS consistent and valid" {
     let cmd = get_path_str(linux_doc, "process.command_line") ?? ""
     assert cmd.contains("curl")
     assert cmd.contains("| sh")
-    assert get_path_str(linux_doc, "user.name") == .Some("deploy")
+    assert get_path_str(linux_doc, "user.name") == .Some("admin")
+    assert get_path_u64(linux_doc, "process.parent.pid") == .Some(SSH_SUCCESS_PID)
 }

@@ -1,9 +1,10 @@
 namespace siphai_log_streamer
 
 pub const AUTH_STREAM: str = "logs-system.auth-default"
+pub const SSH_SUCCESS_PID: u64 = 24810
 
-const SSH_SRC_IP: str = "198.51.100.23"
-const SSH_USER: str = "admin"
+pub const SSH_SRC_IP: str = "198.51.100.23"
+pub const SSH_USER: str = "admin"
 
 fn ssh_src_geo() -> std.json.Value {
     let loc = obj()
@@ -214,7 +215,7 @@ pub fn gen_ssh_bruteforce(
 
     // Accepted password login
     let success_ts = ts_add_ms(cur_ts, pause_before_success_ms)
-    let success_pid = rng.range_u64(15000, 32001)
+    let success_pid: u64 = SSH_SUCCESS_PID
     let success_port = rng.range_u64(42000, 61001).to_u16()
     let success_doc = build_ssh_event(
         success_ts,
